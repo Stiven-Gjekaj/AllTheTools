@@ -29,7 +29,7 @@ cat <<MANIFEST
     "version": "${VERSION}",
     "description": "${DESCRIPTION}",
     "homepage": "https://github.com/Stiven-Gjekaj/AllTheTools",
-    "license": "MIT",
+    "license": "GPL-3.0-or-later",
     "notes": "att link makes the familiar names, such as lsusb and f3probe, run att. att probe and att surface need a shell that runs as Administrator.",
     "architecture": {
         "64bit": {

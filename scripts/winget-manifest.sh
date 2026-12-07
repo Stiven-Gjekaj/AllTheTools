@@ -67,7 +67,7 @@ Publisher: Stiven Gjekaj
 PublisherUrl: https://github.com/Stiven-Gjekaj
 PackageName: AllTheTools
 PackageUrl: https://github.com/Stiven-Gjekaj/AllTheTools
-License: MIT
+License: GPL-3.0-or-later
 LicenseUrl: https://github.com/Stiven-Gjekaj/AllTheTools/blob/main/LICENSE
 ShortDescription: ${DESCRIPTION}
 Description: One command, att, that gives tools that Windows does not ship, with the same options on macOS and on Linux. It lists USB and PCI devices and drives, finds the real size of a fake flash drive, scans a drive for bad sectors, reads sensors and the battery, finds the process of a port or of a file, keeps the system awake, measures the network, and more.
