@@ -10,7 +10,7 @@ _One binary. The same command on Windows, on macOS, and on Linux._
 ![Windows](https://img.shields.io/badge/windows-38bdf8?style=for-the-badge&logo=windows&logoColor=030712)
 ![macOS](https://img.shields.io/badge/macos-818cf8?style=for-the-badge&logo=apple&logoColor=030712)
 ![Linux](https://img.shields.io/badge/linux-a78bfa?style=for-the-badge&logo=linux&logoColor=030712)
-[![MIT licence](https://img.shields.io/badge/mit_licence-c4b5fd?style=for-the-badge&logoColor=030712)](LICENSE)
+[![GPL-3.0 licence](https://img.shields.io/badge/gpl--3.0_licence-c4b5fd?style=for-the-badge&logoColor=030712)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/Stiven-Gjekaj/AllTheTools?style=for-the-badge&label=release&labelColor=ede9fe&color=ede9fe)](https://github.com/Stiven-Gjekaj/AllTheTools/releases/latest)
 
 <p align="center">
@@ -347,7 +347,7 @@ If you find AllTheTools useful, you can support its development here.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE) and [TERMS.md](TERMS.md).
+GPL-3.0-or-later. Each copy and fork must keep this licence and publish its source. See [LICENSE](LICENSE) and [TERMS.md](TERMS.md).
 
 <div align="center">
 <sub>Three tools of AllTheTools write to drives. Read TERMS.md before you run them.</sub>
