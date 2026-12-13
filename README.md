@@ -332,6 +332,7 @@ The exit codes:
 | [AGENTS.md](AGENTS.md) | The rules for anybody who changes this repository, human or agent |
 | [SECURITY.md](SECURITY.md) | The threat model, and how to report a vulnerability privately |
 | [TERMS.md](TERMS.md) | What the tools do to your data, and what you agree to |
+| [PRIVACY.md](PRIVACY.md) | What each tool sends on the network, and to whom |
 | [SUPPORT.md](SUPPORT.md) | Where to ask a question |
 | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Applies to everybody who takes part |
 

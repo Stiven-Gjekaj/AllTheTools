@@ -66,6 +66,8 @@ Keep a backup of anything that you value before you test a drive.
 By default that server belongs to Cloudflare, and its own terms apply to it.
 `att wol` sends a packet on your local network.
 No other tool of the Software uses the network.
+[PRIVACY.md](PRIVACY.md) tells what these tools send, who can see it, and
+your choices.
 
 ## 6. Contributions
 
