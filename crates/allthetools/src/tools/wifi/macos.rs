@@ -6,86 +6,29 @@
 //! network to any program, and the name and the BSSID only to a program
 //! that has permission for the location.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::CStr;
 
 use anyhow::{Result, bail};
 
 use super::parse::{self, Network};
+use crate::objc::{Id, Sel, class, in_pool, objc_msgSend, object, sel, text};
 
-type Id = *mut c_void;
-type Sel = *mut c_void;
-
-#[allow(unsafe_code)]
-#[link(name = "objc")]
-unsafe extern "C" {
-    fn objc_getClass(name: *const c_char) -> Id;
-    fn sel_registerName(name: *const c_char) -> Sel;
-    fn objc_msgSend();
-    fn objc_autoreleasePoolPush() -> *mut c_void;
-    fn objc_autoreleasePoolPop(pool: *mut c_void);
-}
-
-// The framework must be loaded for objc_getClass to find its classes.
+// The framework must be loaded for the runtime to find its classes.
 #[allow(unsafe_code)]
 #[link(name = "CoreWLAN", kind = "framework")]
 unsafe extern "C" {}
-
-#[allow(unsafe_code)]
-#[link(name = "Foundation", kind = "framework")]
-unsafe extern "C" {}
-
-fn sel(name: &CStr) -> Sel {
-    // SAFETY: the name is a C string. The runtime keeps each selector.
-    #[allow(unsafe_code)]
-    unsafe {
-        sel_registerName(name.as_ptr())
-    }
-}
-
-/// Send a message that takes no argument and gives an object.
-fn object(receiver: Id, name: &CStr) -> Id {
-    if receiver.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: objc_msgSend takes the types of the method that it calls.
-    // Each method sent here takes no argument and gives an object.
-    #[allow(unsafe_code)]
-    unsafe {
-        let send: extern "C" fn(Id, Sel) -> Id =
-            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-        send(receiver, sel(name))
-    }
-}
 
 /// Send a message that takes no argument and gives an integer.
 fn integer(receiver: Id, name: &CStr) -> Option<i64> {
     if receiver.is_null() {
         return None;
     }
-    // SAFETY: as in object(). Each method sent here gives an NSInteger.
+    // SAFETY: as in objc::object(). Each method sent here gives an NSInteger.
     #[allow(unsafe_code)]
     unsafe {
         let send: extern "C" fn(Id, Sel) -> i64 =
             std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
         Some(send(receiver, sel(name)))
-    }
-}
-
-/// The text of an NSString, or `None` for nil.
-fn text(string: Id) -> Option<String> {
-    if string.is_null() {
-        return None;
-    }
-    // SAFETY: UTF8String gives a C string that lives as long as the pool.
-    #[allow(unsafe_code)]
-    unsafe {
-        let send: extern "C" fn(Id, Sel) -> *const c_char =
-            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-        let pointer = send(string, sel(c"UTF8String"));
-        if pointer.is_null() {
-            return None;
-        }
-        Some(CStr::from_ptr(pointer).to_string_lossy().into_owned())
     }
 }
 
@@ -101,23 +44,11 @@ fn supports(network: Id, mode: i64) -> bool {
 }
 
 pub fn scan() -> Result<Vec<Network>> {
-    // SAFETY: each object that the scan gives is autoreleased, and the pool
-    // releases them all at the end.
-    #[allow(unsafe_code)]
-    let pool = unsafe { objc_autoreleasePoolPush() };
-    let result = scan_in_pool();
-    // SAFETY: the pool came from objc_autoreleasePoolPush.
-    #[allow(unsafe_code)]
-    unsafe {
-        objc_autoreleasePoolPop(pool)
-    };
-    result
+    in_pool(scan_in_pool)
 }
 
 fn scan_in_pool() -> Result<Vec<Network>> {
-    // SAFETY: objc_getClass takes a C string, and gives nil for no class.
-    #[allow(unsafe_code)]
-    let class = unsafe { objc_getClass(c"CWWiFiClient".as_ptr()) };
+    let class = class(c"CWWiFiClient");
     if class.is_null() {
         bail!("this Mac has no CoreWLAN framework");
     }

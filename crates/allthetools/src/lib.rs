@@ -16,6 +16,8 @@ mod contract;
 pub mod disks;
 pub mod host;
 pub mod ioreg;
+#[cfg(target_os = "macos")]
+mod objc;
 pub mod pnp;
 pub mod progress;
 pub mod rawdev;
