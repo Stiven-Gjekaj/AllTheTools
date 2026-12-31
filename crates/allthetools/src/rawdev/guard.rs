@@ -140,10 +140,16 @@ pub fn ask(target: &Target, effect: &str) -> Result<()> {
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         eprintln!();
     }
-    if line.trim() != expected {
+    if !confirms(&line, &expected) {
         bail!("the answer was not {expected}, so nothing changed");
     }
     Ok(())
+}
+
+/// True when the line is the expected name. A space around the name does not
+/// matter, but a file name can itself end with a space.
+fn confirms(line: &str, expected: &str) -> bool {
+    line.trim() == expected || line.trim_end_matches(['\r', '\n']) == expected
 }
 
 #[cfg(test)]
@@ -247,5 +253,13 @@ mod tests {
         let file = Target::File(std::path::PathBuf::from("/tmp/stick.img"));
         assert_eq!(answer(&file), "stick.img");
         assert!(check(&file, false).is_ok());
+    }
+
+    #[test]
+    fn the_name_of_a_file_can_end_with_a_space() {
+        assert!(confirms("a.img \r\n", "a.img "));
+        assert!(confirms(" sdb \n", "sdb"));
+        assert!(!confirms("a.img\n", "a.img "));
+        assert!(!confirms("\n", "sdb"));
     }
 }

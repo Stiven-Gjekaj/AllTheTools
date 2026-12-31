@@ -2,32 +2,39 @@
 //!
 //! This module makes no system call, so its tests run on every host.
 
+use crate::text::width;
+
 /// Lay out a header and rows as lines of text.
 ///
 /// Two spaces separate the columns. The last column has no padding after
 /// it, so no line ends with a space. A row that is shorter than the header
-/// gets empty cells.
+/// gets empty cells. A cell stays on its line: `?` takes the place of a line
+/// feed and of each other control character.
 pub fn render(header: &[&str], rows: &[Vec<String>]) -> String {
     let columns = header.len();
-    let mut widths: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
-    for row in rows {
+    let rows: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| row.iter().map(|cell| crate::text::clean(cell)).collect())
+        .collect();
+    let mut widths: Vec<usize> = header.iter().map(|h| width(h)).collect();
+    for row in &rows {
         for (i, cell) in row.iter().enumerate().take(columns) {
-            widths[i] = widths[i].max(cell.chars().count());
+            widths[i] = widths[i].max(width(cell));
         }
     }
 
     let mut out = String::new();
     let header: Vec<String> = header.iter().map(|h| (*h).to_owned()).collect();
-    for row in std::iter::once(&header).chain(rows) {
+    for row in std::iter::once(&header).chain(&rows) {
         let mut line = String::new();
-        for (i, width) in widths.iter().enumerate() {
+        for (i, widest) in widths.iter().enumerate() {
             let cell = row.get(i).map(String::as_str).unwrap_or("");
             if i > 0 {
                 line.push_str("  ");
             }
             line.push_str(cell);
             if i + 1 < columns {
-                let pad = width - cell.chars().count();
+                let pad = widest - width(cell);
                 line.extend(std::iter::repeat_n(' ', pad));
             }
         }
@@ -66,6 +73,18 @@ mod tests {
     fn a_short_row_gets_empty_cells() {
         let text = render(&["A", "B"], &[row(&["only"])]);
         assert_eq!(text, "A     B\nonly\n");
+    }
+
+    #[test]
+    fn a_cell_cannot_break_its_row() {
+        let text = render(&["SSID", "X"], &[row(&["a\x1b]0;x\x07\nb", "1"])]);
+        assert_eq!(text, "SSID       X\na?]0;x??b  1\n");
+    }
+
+    #[test]
+    fn a_wide_character_takes_two_columns() {
+        let text = render(&["X", "Y"], &[row(&["\u{65e5}\u{672c}", "1"])]);
+        assert_eq!(text, "X     Y\n\u{65e5}\u{672c}  1\n");
     }
 
     #[test]

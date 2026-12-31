@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use anyhow::Result;
 
 use super::parse::{self, Proto, Socket};
+pub use super::unix::Process;
 
 pub fn sockets() -> Result<Vec<Socket>> {
     let owners = owners();
@@ -23,20 +24,17 @@ pub fn sockets() -> Result<Vec<Socket>> {
         let Ok(text) = std::fs::read_to_string(format!("/proc/net/{file}")) else {
             continue;
         };
-        for (mut socket, inode) in parse::linux(proto, &text) {
-            if let Some((pid, name)) = owners.get(&inode) {
-                socket.pid = Some(*pid);
-                socket.process = Some(name.clone());
-            }
-            out.push(socket);
+        for (socket, inode) in parse::linux(proto, &text) {
+            let owners = owners.get(&inode).map(Vec::as_slice).unwrap_or_default();
+            out.extend(parse::with_owners(socket, owners));
         }
     }
     Ok(out)
 }
 
-/// The process of each socket inode that this user can see.
-fn owners() -> HashMap<u64, (u32, String)> {
-    let mut map = HashMap::new();
+/// The processes of each socket inode that this user can see.
+fn owners() -> HashMap<u64, Vec<(u32, String)>> {
+    let mut map: HashMap<u64, Vec<(u32, String)>> = HashMap::new();
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return map;
     };
@@ -54,13 +52,13 @@ fn owners() -> HashMap<u64, (u32, String)> {
             if let Ok(link) = std::fs::read_link(fd.path())
                 && let Some(inode) = parse::linux_socket_inode(&link.to_string_lossy())
             {
-                map.entry(inode).or_insert_with(|| (pid, name.clone()));
+                // One process can hold a socket under more than one number.
+                let owners = map.entry(inode).or_default();
+                if owners.last().is_none_or(|(last, _)| *last != pid) {
+                    owners.push((pid, name.clone()));
+                }
             }
         }
     }
     map
-}
-
-pub fn stop(pid: u32) -> std::io::Result<()> {
-    super::unix_stop(pid)
 }

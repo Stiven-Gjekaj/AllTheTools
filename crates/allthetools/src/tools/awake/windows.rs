@@ -2,7 +2,9 @@
 //! thread, which PowerToys Awake also sets.
 
 use anyhow::{Result, bail};
-use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE,
+};
 use windows_sys::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
 };
@@ -45,7 +47,8 @@ pub fn alive(pid: u32) -> bool {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
-            return false;
+            // A process that gives no access exists too.
+            return GetLastError() == ERROR_ACCESS_DENIED;
         }
         let mut code = 0u32;
         let ok = GetExitCodeProcess(handle, &mut code) != 0;

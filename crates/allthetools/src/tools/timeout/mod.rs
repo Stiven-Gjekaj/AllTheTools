@@ -26,7 +26,7 @@ pub struct Args {
     pub signal: String,
 
     /// Send KILL when the command still runs this long after the first
-    /// signal.
+    /// signal. Zero sends no KILL.
     #[arg(short = 'k', long, value_name = "TIME")]
     pub kill_after: Option<String>,
 
@@ -39,7 +39,8 @@ pub struct Args {
     #[arg(long)]
     pub foreground: bool,
 
-    /// The time limit: a number of seconds, or a number with s, m, h or d.
+    /// The time limit: a number of seconds, or a number with ms, s, m, h
+    /// or d.
     /// Zero turns the limit off.
     pub duration: String,
 
@@ -104,7 +105,8 @@ fn make_plan(args: &Args) -> Result<Plan> {
     Ok(Plan {
         limit: (!limit.is_zero()).then_some(limit),
         signal: parse::signal(&args.signal)?,
-        kill_after,
+        // Zero turns this off, as it does for the main time.
+        kill_after: kill_after.filter(|time| !time.is_zero()),
         foreground: args.foreground,
     })
 }
@@ -120,7 +122,11 @@ impl From<std::io::Error> for Failure {
     fn from(e: std::io::Error) -> Self {
         match e.kind() {
             std::io::ErrorKind::NotFound => Failure::NotFound,
-            std::io::ErrorKind::PermissionDenied => Failure::CannotRun(e),
+            // The path leads to something, and it does not start.
+            std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::NotADirectory
+            | std::io::ErrorKind::ExecutableFileBusy
+            | std::io::ErrorKind::ArgumentListTooLong => Failure::CannotRun(e),
             _ => Failure::Other(e.into()),
         }
     }

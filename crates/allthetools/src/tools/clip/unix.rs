@@ -22,25 +22,27 @@ fn programs() -> Result<(Program, Program)> {
     Ok((backend.copy(), backend.paste()))
 }
 
-pub fn copy(text: &str) -> Result<()> {
-    let ((program, args), _) = programs()?;
-    // pbcopy reads its input in the encoding of the locale. A locale of
-    // UTF-8 keeps each character whole.
-    // SAFETY: set_var runs before any other thread of att starts.
+/// pbcopy and pbpaste use the encoding of the locale. A locale of UTF-8 keeps
+/// each character whole. LC_ALL is stronger than LC_CTYPE, so it goes away.
+fn set_locale() {
+    // SAFETY: this runs before any other thread of att starts.
     #[allow(unsafe_code)]
     unsafe {
+        #[cfg(target_os = "macos")]
+        std::env::remove_var("LC_ALL");
         std::env::set_var("LC_CTYPE", "UTF-8");
     }
+}
+
+pub fn copy(text: &str) -> Result<()> {
+    let ((program, args), _) = programs()?;
+    set_locale();
     host::feed(program, args, text.as_bytes(), None)
 }
 
 pub fn paste() -> Result<String> {
     let (_, (program, args)) = programs()?;
-    // SAFETY: as in copy.
-    #[allow(unsafe_code)]
-    unsafe {
-        std::env::set_var("LC_CTYPE", "UTF-8");
-    }
+    set_locale();
     let bytes = host::output(program, args, None)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

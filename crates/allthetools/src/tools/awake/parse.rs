@@ -62,7 +62,11 @@ fn seconds(time: Duration) -> String {
     }
 }
 
-/// The arguments of systemd-inhibit on Linux.
+/// The arguments of systemd-inhibit on Linux, with the command that it runs.
+///
+/// The command is `cat`, and its input is a pipe from att. The pipe closes
+/// when att ends, also when a signal ends it. Then `cat` ends, and
+/// systemd-inhibit ends the lock.
 ///
 /// logind has no lock for the display alone. The idle lock stops the idle
 /// action of logind, and a desktop that reads it also keeps the display on.
@@ -73,6 +77,7 @@ pub fn inhibit_args() -> Vec<&'static str> {
         "--who=att awake",
         "--why=att awake holds the system awake",
         "--mode=block",
+        "cat",
     ]
 }
 
@@ -131,5 +136,6 @@ mod tests {
         let args = inhibit_args();
         assert!(args.contains(&"--what=sleep:idle"), "{args:?}");
         assert!(args.contains(&"--mode=block"));
+        assert_eq!(args.last(), Some(&"cat"), "it ends with its input");
     }
 }

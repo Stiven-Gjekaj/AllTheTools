@@ -28,6 +28,10 @@ pub struct Socket {
     pub state: Option<String>,
     pub pid: Option<u32>,
     pub process: Option<String>,
+    /// True when no process holds the socket, such as a connection of Linux
+    /// that waits after its end. The JSON does not name it.
+    #[serde(skip)]
+    pub free: bool,
 }
 
 impl Socket {
@@ -44,6 +48,45 @@ impl Socket {
     pub fn local(&self) -> String {
         join(&self.address, self.port)
     }
+}
+
+/// A process to stop, and one port that it listens on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub pid: u32,
+    pub name: String,
+    pub local: String,
+}
+
+/// The processes that listen on the sockets, each one time.
+///
+/// The list for the person can also hold connected sockets. Their processes
+/// are not a target. The first process of the host is no target too: 0 on
+/// each host, and 1 on Linux and macOS, which holds the sockets that it
+/// opens for a service.
+pub fn targets(sockets: &[Socket]) -> Vec<Target> {
+    let mut out: Vec<Target> = Vec::new();
+    for socket in sockets.iter().filter(|s| s.listens()) {
+        if let Some(pid) = socket.pid
+            && pid > 1
+            && !out.iter().any(|t| t.pid == pid)
+        {
+            out.push(Target {
+                pid,
+                name: socket.process.clone().unwrap_or_else(|| "?".to_owned()),
+                local: socket.local(),
+            });
+        }
+    }
+    out
+}
+
+/// True when the process of the target, with the same number and the same
+/// name, still listens on one of the sockets.
+pub fn still_listens(target: &Target, sockets: &[Socket]) -> bool {
+    targets(sockets)
+        .iter()
+        .any(|t| t.pid == target.pid && t.name == target.name)
 }
 
 /// An address and a port, with brackets around an IPv6 address.
@@ -123,7 +166,7 @@ pub fn linux(proto: Proto, text: &str) -> Vec<(Socket, u64)> {
             let (address, port) = linux_end(fields.get(1)?)?;
             let (remote, remote_port) = linux_end(fields.get(2)?)?;
             let state = u8::from_str_radix(fields.get(3)?, 16).ok()?;
-            let inode = fields.get(9)?.parse().ok()?;
+            let inode: u64 = fields.get(9)?.parse().ok()?;
             let connected = remote_port != 0;
             Some((
                 Socket {
@@ -134,11 +177,37 @@ pub fn linux(proto: Proto, text: &str) -> Vec<(Socket, u64)> {
                     state: (proto == Proto::Tcp).then(|| linux_state(state).to_owned()),
                     pid: None,
                     process: None,
+                    free: inode == 0,
                 },
                 inode,
             ))
         })
         .collect()
+}
+
+/// The socket one time for each process that holds it. A server that starts
+/// workers shares one socket with them, and a service manager can hold the
+/// socket of its service.
+pub fn with_owners(socket: Socket, owners: &[(u32, String)]) -> Vec<Socket> {
+    if owners.is_empty() {
+        return vec![socket];
+    }
+    owners
+        .iter()
+        .map(|(pid, name)| Socket {
+            pid: Some(*pid),
+            process: Some(name.clone()),
+            ..socket.clone()
+        })
+        .collect()
+}
+
+/// The number of sockets whose process this user cannot see.
+pub fn hidden(sockets: &[Socket]) -> usize {
+    sockets
+        .iter()
+        .filter(|s| s.pid.is_none() && !s.free)
+        .count()
 }
 
 /// The number of the socket in a link of /proc/<pid>/fd, as `socket:[1234]`.
@@ -192,12 +261,16 @@ pub fn lsof(text: &str) -> Vec<Socket> {
                     state: None,
                     pid,
                     process: command.clone(),
+                    free: false,
                 });
             }
             'n' => {
                 if let Some(socket) = current.as_mut() {
                     let (local, remote) = match value.split_once("->") {
-                        Some((local, remote)) => (local, Some(remote.to_owned())),
+                        Some((local, remote)) => {
+                            let (address, port) = split_end(remote);
+                            (local, Some(join(&address, port)))
+                        }
                         None => (value, None),
                     };
                     let (address, port) = split_end(local);
@@ -219,6 +292,20 @@ pub fn lsof(text: &str) -> Vec<Socket> {
     out
 }
 
+/// The address with no interface inside it. The kernel of macOS puts the
+/// number of the interface into the second group of a link-local address, as
+/// `fe80:4::1`, and lsof shows the address in this form.
+fn plain(address: &str) -> String {
+    match address.parse::<Ipv6Addr>() {
+        Ok(v6) if v6.is_unicast_link_local() && v6.segments()[1] != 0 => {
+            let mut groups = v6.segments();
+            groups[1] = 0;
+            Ipv6Addr::from(groups).to_string()
+        }
+        _ => address.to_owned(),
+    }
+}
+
 /// `*:7000`, `127.0.0.1:5000` or `[::1]:5000` gives the address and the
 /// port. A port of `*` is 0.
 fn split_end(text: &str) -> (String, u16) {
@@ -227,7 +314,7 @@ fn split_end(text: &str) -> (String, u16) {
         None => return (text.to_owned(), 0),
     };
     let address = address.trim_start_matches('[').trim_end_matches(']');
-    (address.to_owned(), port.parse().unwrap_or(0))
+    (plain(address), port.parse().unwrap_or(0))
 }
 
 /// The name of a TCP state of Windows, from MIB_TCP_STATE.
@@ -305,6 +392,62 @@ mod tests {
         assert_eq!(sockets[1].0.local(), "*:22");
     }
 
+    fn socket(pid: u32, state: &str) -> Socket {
+        Socket {
+            address: "127.0.0.1".to_owned(),
+            port: 3000,
+            state: Some(state.to_owned()),
+            pid: Some(pid),
+            process: Some(format!("p{pid}")),
+            ..Socket::default()
+        }
+    }
+
+    #[test]
+    fn only_a_process_that_listens_is_a_target() {
+        let sockets = [
+            socket(1, "LISTEN"),
+            socket(20, "LISTEN"),
+            socket(20, "LISTEN"),
+            socket(30, "ESTABLISHED"),
+        ];
+        let pids: Vec<u32> = targets(&sockets).iter().map(|t| t.pid).collect();
+        assert_eq!(pids, [20]);
+    }
+
+    #[test]
+    fn a_number_that_went_to_another_process_is_not_the_target() {
+        let target = &targets(&[socket(20, "LISTEN")])[0];
+        assert!(still_listens(target, &[socket(20, "LISTEN")]));
+        assert!(!still_listens(target, &[socket(20, "ESTABLISHED")]));
+        assert!(!still_listens(target, &[socket(21, "LISTEN")]));
+        let mut other = socket(20, "LISTEN");
+        other.process = Some("other".to_owned());
+        assert!(!still_listens(target, &[other]));
+    }
+
+    #[test]
+    fn each_process_that_holds_a_socket_has_a_line() {
+        let (free, _) = linux(Proto::Tcp, TCP).remove(0);
+        assert_eq!(with_owners(free.clone(), &[]).len(), 1);
+        let owners = [(1, "systemd".to_owned()), (20, "server".to_owned())];
+        let lines = with_owners(free, &owners);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1].process.as_deref(), Some("server"));
+        assert_eq!(targets(&lines)[0].pid, 20);
+    }
+
+    #[test]
+    fn a_socket_that_no_process_holds_is_not_hidden() {
+        // The kernel gives the inode 0 to a connection in TIME_WAIT.
+        let text = format!(
+            "{TCP}   2: 0F02000A:C8F4 22D8B85D:01BB 06 00000000:00000000 03:00000BB8 00000000     0        0 0 3 0000000000000000\n"
+        );
+        let sockets: Vec<Socket> = linux(Proto::Tcp, &text).into_iter().map(|s| s.0).collect();
+        assert_eq!(sockets.len(), 3);
+        assert_eq!(hidden(&sockets), 2);
+    }
+
     #[test]
     fn a_socket_link_gives_its_inode() {
         assert_eq!(linux_socket_inode("socket:[23456]"), Some(23456));
@@ -354,9 +497,11 @@ n*:3722
         let connected = &sockets[1];
         assert_eq!(connected.port, 49152);
         assert_eq!(connected.state.as_deref(), Some("ESTABLISHED"));
+        // The kernel puts the interface, here c, into the address.
+        assert_eq!(connected.address, "fe80::9f:1497:dfea:4b4f");
         assert_eq!(
             connected.remote.as_deref(),
-            Some("[fe80:c::1f:3475:600e:e0ea]:49808")
+            Some("[fe80::1f:3475:600e:e0ea]:49808")
         );
         let udp = &sockets[2];
         assert_eq!(udp.proto, Proto::Udp);

@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 
@@ -35,8 +35,8 @@ pub struct Args {
     #[arg(short, long)]
     pub display: bool,
 
-    /// Keep the system awake for this time: seconds, or a number with s, m,
-    /// h or d.
+    /// Keep the system awake for this time: seconds, or a number with ms, s,
+    /// m, h or d.
     #[arg(short, long, value_name = "TIME")]
     pub time: Option<String>,
 
@@ -81,17 +81,17 @@ pub fn run(args: Args) -> Result<i32> {
                 .args(rest)
                 .status()
                 .with_context(|| format!("could not run {}", program.to_string_lossy()))?;
-            status.code().unwrap_or(1)
+            crate::host::exit_code(status)
         }
         Until::Process { pid, limit } => {
-            let end = limit.map(|l| Instant::now() + l);
-            while host::alive(pid) && end.is_none_or(|end| Instant::now() < end) {
+            let end = limit.and_then(crate::time::end_of);
+            while host::alive(pid) && !crate::time::passed(end) {
                 std::thread::sleep(POLL);
             }
             0
         }
         Until::Time(limit) => {
-            std::thread::sleep(limit);
+            crate::time::pause(limit);
             0
         }
         Until::Stopped => loop {
@@ -100,17 +100,4 @@ pub fn run(args: Args) -> Result<i32> {
     };
     drop(guard);
     Ok(code)
-}
-
-/// True when the process exists. A process of another user gives EPERM,
-/// and it exists too.
-#[cfg(unix)]
-fn unix_alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    // SAFETY: signal 0 checks the process and sends nothing.
-    #[allow(unsafe_code)]
-    let result = unsafe { libc::kill(pid, 0) };
-    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }

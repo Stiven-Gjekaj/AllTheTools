@@ -408,8 +408,11 @@ Tested: CI on the three hosts, which have no Wi-Fi card. Hardware: macOS with
 | Windows | `GetExtendedTcpTable` and `GetExtendedUdpTable`, with the names from a process snapshot | none |
 
 `--kill` asks before it stops each process, and `--yes` skips the question for a
-script. It sends SIGTERM on Linux and macOS, and it ends the process on
-Windows.
+script. It stops only a process that listens on the port, and not a client that
+is connected to it. It sends SIGTERM on Linux and macOS, and it ends the process
+on Windows. Then it waits for 3 seconds at most. When a process does not end, it
+says so and gives exit code 1. When the person does not type `yes`, it stops
+nothing and gives exit code 0.
 
 Tested: CI starts a server on a free port on the three hosts, finds it, stops
 it, and checks that the port is free. Hardware: macOS.
@@ -458,12 +461,15 @@ three hosts, with sudo on Linux and macOS.
 
 ### `att timeout`
 
-It takes the options and gives the exit codes of GNU `timeout`. On Linux and
-macOS the command starts in a process group of its own, and the signal reaches
-each process that the command starts. When the command runs in a terminal, its
-group gets the terminal, as a shell gives it to a job. On Windows the command
-goes into a job object, and the job ends each process in it. Windows has no
-signals, so `--signal` names only the exit code there.
+It takes the options and gives the exit codes of GNU `timeout`, with one
+difference: a fault in the options of `att timeout` gives 2, as in each other
+tool, and not 125. On Linux and macOS the command starts in a process group of
+its own, and the signal reaches each process that the command starts. When the
+command runs in a terminal, its group gets the terminal, as a shell gives it to
+a job. A signal that `att timeout` gets, such as SIGTERM, goes on to the
+command. On Windows the command goes into a job object, and the job ends each
+process in it, also when `att timeout` itself is ended. Windows has no signals,
+so `--signal` names only the exit code there.
 
 Tested: CI on the three hosts, with a check of exit code 124. Hardware: macOS,
 with each exit code and with a child process that must stop too.
@@ -475,6 +481,9 @@ with each exit code and with a child process that must stop too.
 | Linux | `systemd-inhibit`, which holds a lock of logind |
 | macOS | `IOPMAssertionCreateWithName`, as `caffeinate` does |
 | Windows | `SetThreadExecutionState` |
+
+The exit code of a command that a signal ended is 128 and the signal number, as
+in `att timeout`.
 
 logind gives the lock only to a user with a session. A CI runner has none, and
 the tool says that logind refused.
@@ -529,7 +538,8 @@ It runs the command through `sh -c` on Linux and macOS and through `cmd /C`
 on Windows, as `watch` does, or directly with `-x`. It shows the output and the
 error stream, cut to the size of the terminal. `-d` marks the characters that
 changed, `-g` stops when the output changes, and `-e` stops when the command
-fails, with the exit code of the command.
+fails, with the exit code of the command, or 128 and the signal number when a
+signal ended it. It shows no color, as `watch` does without `-c`.
 
 Tested: unit tests of the screen and the marks. CI checks `-g` and `-e` on the
 three hosts. Hardware: macOS.

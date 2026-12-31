@@ -3,8 +3,10 @@
 //! A tool uses this only when the host has no public API for the data, or
 //! when the API is very large for the job. CONTRIBUTING.md gives the rule.
 
-use std::io::ErrorKind;
+use std::fs::File;
+use std::io::{ErrorKind, Read, Seek, Write};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Context, Result, bail};
 
@@ -64,14 +66,34 @@ pub fn on_path(program: &str) -> bool {
     })
 }
 
+/// A file with no name for the error stream of a program.
+fn error_file() -> std::io::Result<File> {
+    static NUMBER: AtomicU32 = AtomicU32::new(0);
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+    let name = format!("att-errors-{}-{number}", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    // The handle keeps the file until each program closes it.
+    std::fs::remove_file(&path)?;
+    Ok(file)
+}
+
 /// Run a program, give it `input` on its input stream, and wait for it.
+///
+/// A program such as xclip leaves a process in the background, and that
+/// process keeps the error stream open. So the error stream goes to a file:
+/// the end of a pipe would not come.
 pub fn feed(program: &str, args: &[&str], input: &[u8], hint: Option<&str>) -> Result<()> {
-    use std::io::Write;
+    let mut errors = error_file().context("could not make a temporary file")?;
     let child = Command::new(program)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(errors.try_clone()?)
         .spawn();
     let mut child = match child {
         Ok(child) => child,
@@ -81,18 +103,47 @@ pub fn feed(program: &str, args: &[&str], input: &[u8], hint: Option<&str>) -> R
         },
         Err(e) => return Err(e).with_context(|| format!("could not start `{program}`")),
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(input)
-            .with_context(|| format!("could not write to `{program}`"))?;
-    }
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+    // The input closes at the end of this statement, so the program sees its
+    // end. A program that fails can stop before it reads all of the input,
+    // and then its own message is the reason.
+    let written = child.stdin.take().map(|mut stdin| stdin.write_all(input));
+    let status = child.wait()?;
+    if !status.success() {
+        let mut stderr = Vec::new();
+        errors.rewind()?;
+        errors.read_to_end(&mut stderr)?;
+        let stderr = String::from_utf8_lossy(&stderr);
         let first = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-        bail!("`{program}` failed ({}): {}", out.status, first.trim());
+        bail!("`{program}` failed ({status}): {}", first.trim());
     }
+    written
+        .transpose()
+        .with_context(|| format!("could not write to `{program}`"))?;
     Ok(())
+}
+
+/// The exit code of a command that ended. A command that a signal ended has
+/// no code, and it gives 128 and the signal number, as a shell reports it.
+pub fn exit_code(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128 + signal;
+    }
+    status.code().unwrap_or(1)
+}
+
+/// True when the process exists. A process of another user gives EPERM, and
+/// it exists too. The number 0 is no process: the host reads it as the own
+/// group.
+#[cfg(unix)]
+pub fn alive(pid: libc::pid_t) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 checks the process and sends nothing.
+    #[allow(unsafe_code)]
+    let result = unsafe { libc::kill(pid, 0) };
+    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// Run a PowerShell script on Windows, and give its output as text.
@@ -116,6 +167,8 @@ pub fn powershell(script: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::feed;
     use super::{on_path, output};
 
     #[test]
@@ -131,5 +184,36 @@ mod tests {
         let text = error.to_string();
         assert!(text.contains("att-no-such-program"), "{text}");
         assert!(text.contains("Install it."), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn feed_does_not_wait_for_a_background_child() {
+        let start = std::time::Instant::now();
+        let script = "cat >/dev/null; sleep 4 >/dev/null </dev/null &";
+        feed("sh", &["-c", script], b"x", None).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn feed_gives_the_reason_of_a_program_that_reads_no_input() {
+        let input = vec![b'x'; 1 << 20];
+        let script = "echo no display >&2; exit 1";
+        let error = feed("sh", &["-c", script], &input, None).unwrap_err();
+        assert!(error.to_string().contains("no display"), "{error}");
+        // A program that ends well and reads only a part is a failure too.
+        let error = feed("sh", &["-c", "exit 0"], &input, None).unwrap_err();
+        assert!(error.to_string().contains("could not write"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_number_of_a_process_is_alive() {
+        let own = libc::pid_t::try_from(std::process::id()).unwrap();
+        assert!(super::alive(own));
+        // The host reads 0 and a negative number as a group of processes.
+        assert!(!super::alive(0));
+        assert!(!super::alive(-1));
     }
 }

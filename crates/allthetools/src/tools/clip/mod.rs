@@ -4,7 +4,7 @@
 //! Linux has a different program for each display server, and a desktop
 //! often has none of them. This tool is one command on each host.
 
-use std::io::{IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read};
 
 use anyhow::{Context, Result};
 
@@ -62,10 +62,7 @@ pub fn run(args: Args) -> Result<i32> {
             host::copy(&text)?;
         }
         Action::Paste => {
-            let text = host::paste()?;
-            let mut out = std::io::stdout();
-            out.write_all(text.as_bytes())?;
-            out.flush()?;
+            crate::out::bytes(host::paste()?.as_bytes());
         }
     }
     Ok(0)

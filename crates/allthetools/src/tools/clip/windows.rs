@@ -46,7 +46,7 @@ impl Drop for Open {
 }
 
 pub fn copy(text: &str) -> Result<()> {
-    let units = parse::utf16(text);
+    let units = parse::utf16(text)?;
     let bytes = units.len() * 2;
     let _open = Open::new()?;
     // SAFETY: each handle and pointer is checked before use. The memory

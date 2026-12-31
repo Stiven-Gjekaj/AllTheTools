@@ -73,6 +73,9 @@ pub fn run(args: Args) -> Result<i32> {
     }
     let mut failed = false;
     for name in &files {
+        if crate::out::closed() {
+            break;
+        }
         let result = open(name).and_then(|input| Ok(digest_of(input, args.algorithm)?));
         match result {
             Ok(hex) => {

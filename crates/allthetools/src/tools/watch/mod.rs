@@ -5,7 +5,6 @@
 //! tool takes the main options of `watch`: the interval, the marks on the
 //! changes, and an exit when the output changes or the command fails.
 
-use std::io::Write;
 use std::process::Command;
 use std::time::Duration;
 
@@ -59,6 +58,8 @@ pub struct Args {
 struct Run {
     text: String,
     code: Option<i32>,
+    /// The exit code of att when this run ends it.
+    exit: i32,
 }
 
 fn run_once(args: &Args) -> Result<Run> {
@@ -73,11 +74,10 @@ fn run_once(args: &Args) -> Result<Run> {
         .stdin(std::process::Stdio::null())
         .output()
         .with_context(|| format!("could not start `{}`", args.command[0]))?;
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
     Ok(Run {
-        text,
+        text: screen::join(host::decode(&out.stdout), &host::decode(&out.stderr)),
         code: out.status.code(),
+        exit: crate::host::exit_code(out.status),
     })
 }
 
@@ -105,30 +105,28 @@ pub fn run(args: Args) -> Result<i32> {
         } else {
             lines.clone()
         };
-        let mut out = std::io::stdout().lock();
-        // Move to the top left, and clear the screen.
-        write!(out, "\x1b[H\x1b[2J")?;
-        if !args.no_title {
-            let title: String = screen::title(interval, &command, result.code)
-                .chars()
-                .take(cols)
-                .collect();
-            writeln!(out, "{title}\n")?;
+        let title = (!args.no_title)
+            .then(|| screen::cut(&screen::title(interval, &command, result.code), cols));
+        let frame = screen::frame(title.as_deref(), &marked);
+        crate::out::bytes(frame.as_bytes());
+        if crate::out::closed() {
+            return Ok(0);
         }
-        for line in &marked {
-            writeln!(out, "{line}")?;
-        }
-        out.flush()?;
-        drop(out);
 
         if args.error_exit && result.code != Some(0) {
-            return Ok(result.code.unwrap_or(1));
+            // The last frame ends with no line feed, and the prompt of the
+            // shell needs one.
+            println!();
+            return Ok(result.exit);
         }
         if args.change_exit && before.as_ref().is_some_and(|b| *b != result.text) {
+            // The last frame ends with no line feed, and the prompt of the
+            // shell needs one.
+            println!();
             return Ok(0);
         }
         before = Some(result.text);
         shown = lines;
-        std::thread::sleep(interval);
+        crate::time::pause(interval);
     }
 }

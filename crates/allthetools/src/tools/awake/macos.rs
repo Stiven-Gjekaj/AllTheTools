@@ -68,5 +68,5 @@ pub fn hold(display: bool) -> Result<Guard> {
 }
 
 pub fn alive(pid: u32) -> bool {
-    super::unix_alive(pid)
+    libc::pid_t::try_from(pid).is_ok_and(crate::host::alive)
 }
