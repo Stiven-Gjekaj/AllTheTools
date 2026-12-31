@@ -6,7 +6,7 @@
 //! `-r` turns that text back into bytes.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -197,8 +197,18 @@ fn warn_empty(empty: &format::Empty) {
     }
 }
 
+fn revert_to(plain: bool, mut input: impl BufRead, mut out: impl Write + Seek) -> Result<()> {
+    if plain {
+        format::unplain(&mut input, &mut out)?;
+    } else {
+        warn_empty(&format::undump(&mut input, &mut out)?);
+    }
+    out.flush()?;
+    Ok(())
+}
+
 fn revert(args: &Args) -> Result<()> {
-    let mut input: Box<dyn io::BufRead> = if from_stdin(args.input.as_deref()) {
+    let input: Box<dyn BufRead> = if from_stdin(args.input.as_deref()) {
         Box::new(io::stdin().lock())
     } else {
         let path = args.input.as_deref().unwrap_or_default();
@@ -217,25 +227,13 @@ fn revert(args: &Args) -> Result<()> {
                 .truncate(false)
                 .open(path)
                 .with_context(|| format!("could not write {path}"))?;
-            let mut out = BufWriter::new(file);
-            if args.plain {
-                format::unplain(&mut input, &mut out)?;
-            } else {
-                warn_empty(&format::undump(&mut input, &mut out)?);
-            }
-            out.flush()?;
+            revert_to(args.plain, input, BufWriter::new(file))
         }
         None => {
-            let mut out = format::Forward::new(BufWriter::new(io::stdout().lock()));
-            if args.plain {
-                format::unplain(&mut input, &mut out)?;
-            } else {
-                warn_empty(&format::undump(&mut input, &mut out)?);
-            }
-            out.flush()?;
+            let out = BufWriter::new(io::stdout().lock());
+            revert_to(args.plain, input, format::Forward::new(out))
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
