@@ -89,9 +89,12 @@ pub fn value(text: &str, code: u8, current: Option<(u16, u16)>) -> Result<u16> {
         let Some((now, max)) = current else {
             bail!("the monitor did not give the value now, so a change such as {text} has no base");
         };
-        let step: i32 = rest
-            .parse()
-            .map_err(|_| anyhow::anyhow!("`{text}` is no change"))?;
+        // A number of its own takes a sign too, so a second sign is refused
+        // here. A step past 65535 reaches the end of each feature.
+        let step = match rest.parse::<u64>() {
+            Ok(step) if !rest.starts_with('+') => step.min(u64::from(u16::MAX)) as i32,
+            _ => bail!("`{text}` is no change. Give a change such as +10 or -10"),
+        };
         let step = if text.starts_with('-') { -step } else { step };
         return Ok((i32::from(now) + step).clamp(0, i32::from(max)) as u16);
     }
@@ -296,5 +299,15 @@ mod tests {
         );
         assert!(reply(&[0x6E, 0x80, 0xBE], 0x10).is_err());
         assert!(reply(&reply_bytes(0, 0x12, 100, 1), 0x10).is_err());
+    }
+
+    #[test]
+    fn a_large_change_stops_at_the_end_and_a_second_sign_is_refused() {
+        let from_half = |text| value(text, 0x10, Some((50, 100)));
+        assert_eq!(from_half("+2147483647").unwrap(), 100);
+        assert_eq!(from_half("-4294967296").unwrap(), 0);
+        for text in ["--5", "+-5", "-+5", "++5", "+", "-"] {
+            assert!(from_half(text).is_err(), "{text}");
+        }
     }
 }

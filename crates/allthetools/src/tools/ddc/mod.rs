@@ -46,6 +46,7 @@ pub enum Action {
     /// a name too: dp, dp2, hdmi, hdmi2, usbc, dvi or vga.
     Set {
         feature: String,
+        #[arg(allow_negative_numbers = true)]
         value: String,
         /// The monitor, by its number in `att ddc list`.
         #[arg(short, long, default_value_t = 1)]
@@ -105,4 +106,28 @@ pub fn run(args: Args) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{Cli, Command};
+    use clap::Parser;
+
+    fn action(words: &[&str]) -> Action {
+        let words = ["att", "ddc"].iter().chain(words);
+        let Command::Ddc(args) = Cli::try_parse_from(words).unwrap().command else {
+            panic!("not ddc");
+        };
+        args.action
+    }
+
+    #[test]
+    fn set_takes_a_negative_change() {
+        let Action::Set { value, monitor, .. } = action(&["set", "brightness", "-10", "-m", "2"])
+        else {
+            panic!("not set");
+        };
+        assert_eq!((value.as_str(), monitor), ("-10", 2));
+    }
 }
