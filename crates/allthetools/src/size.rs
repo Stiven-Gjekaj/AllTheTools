@@ -14,13 +14,19 @@ pub fn decimal(bytes: u64) -> String {
     let mut value = bytes as f64;
     let mut unit = "B";
     for next in UNITS {
-        if value < 1000.0 {
+        if tenths(value) < 1000.0 {
             break;
         }
         value /= 1000.0;
         unit = next;
     }
     format!("{value:.1} {unit}")
+}
+
+/// The value as the text shows it, with one decimal. The next unit starts
+/// when this reaches it, so no text says 1000.0 kB.
+fn tenths(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
 }
 
 /// A size in powers of two, one decimal, as memory and a partition tool give
@@ -33,7 +39,7 @@ pub fn binary(bytes: u64) -> String {
     let mut value = bytes as f64;
     let mut unit = "B";
     for next in UNITS {
-        if value < 1024.0 {
+        if tenths(value) < 1024.0 {
             break;
         }
         value /= 1024.0;
@@ -73,6 +79,14 @@ mod tests {
         assert_eq!(binary(1023), "1023 B");
         assert_eq!(binary(1024), "1.0 KiB");
         assert_eq!(binary(16 * 1024 * 1024 * 1024), "16.0 GiB");
+    }
+
+    #[test]
+    fn a_size_never_shows_a_full_unit() {
+        assert_eq!(decimal(999_949), "999.9 kB");
+        assert_eq!(decimal(999_960), "1.0 MB");
+        assert_eq!(binary(1024 * 1024 - 1), "1.0 MiB");
+        assert_eq!(decimal(u64::MAX), "18.4 EB");
     }
 
     #[test]
