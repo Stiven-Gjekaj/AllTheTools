@@ -58,6 +58,8 @@ pub struct Args {
 struct Run {
     text: String,
     code: Option<i32>,
+    /// The exit code of att when this run ends it.
+    exit: i32,
 }
 
 fn run_once(args: &Args) -> Result<Run> {
@@ -78,6 +80,7 @@ fn run_once(args: &Args) -> Result<Run> {
             &String::from_utf8_lossy(&out.stderr),
         ),
         code: out.status.code(),
+        exit: crate::host::exit_code(out.status),
     })
 }
 
@@ -117,7 +120,7 @@ pub fn run(args: Args) -> Result<i32> {
             // The last frame ends with no line feed, and the prompt of the
             // shell needs one.
             println!();
-            return Ok(result.code.unwrap_or(1));
+            return Ok(result.exit);
         }
         if args.change_exit && before.as_ref().is_some_and(|b| *b != result.text) {
             // The last frame ends with no line feed, and the prompt of the

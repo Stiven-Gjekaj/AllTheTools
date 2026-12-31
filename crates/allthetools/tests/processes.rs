@@ -307,3 +307,12 @@ fn whoport_stops_each_server_when_its_reader_is_gone() {
     two.child.wait().expect("the second server ends");
     assert_eq!(run.wait().expect("att ends").code(), Some(0));
 }
+
+#[cfg(unix)]
+#[test]
+fn watch_gives_the_code_of_a_signal_as_a_shell_does() {
+    let out = att(&["watch", "-e", "kill -TERM $$"]);
+    assert_eq!(out.status.code(), Some(128 + 15), "{}", text(&out.stderr));
+    let out = att(&["watch", "-e", "exit 3"]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+}

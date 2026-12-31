@@ -81,7 +81,7 @@ pub fn run(args: Args) -> Result<i32> {
                 .args(rest)
                 .status()
                 .with_context(|| format!("could not run {}", program.to_string_lossy()))?;
-            status.code().unwrap_or(1)
+            crate::host::exit_code(status)
         }
         Until::Process { pid, limit } => {
             let end = limit.and_then(crate::time::end_of);

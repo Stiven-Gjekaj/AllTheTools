@@ -95,6 +95,16 @@ pub fn feed(program: &str, args: &[&str], input: &[u8], hint: Option<&str>) -> R
     Ok(())
 }
 
+/// The exit code of a command that ended. A command that a signal ended has
+/// no code, and it gives 128 and the signal number, as a shell reports it.
+pub fn exit_code(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128 + signal;
+    }
+    status.code().unwrap_or(1)
+}
+
 /// True when the process exists. A process of another user gives EPERM, and
 /// it exists too.
 #[cfg(unix)]
