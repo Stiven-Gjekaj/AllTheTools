@@ -163,6 +163,14 @@ fn kill(sockets: &[Socket], args: &Args) -> Result<i32> {
         bail!("the input is not a terminal, so att cannot ask. Add --yes to stop the processes");
     }
 
+    // With --json, the output stream holds the JSON and nothing else.
+    let say = |line: String| {
+        if args.json {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
+    };
     let mut failed = false;
     for target in targets {
         let Target { pid, name, local } = &target;
@@ -177,12 +185,14 @@ fn kill(sockets: &[Socket], args: &Args) -> Result<i32> {
             }
         }
         match stop(&target, args) {
-            Ok(After::Ended) => println!("Stopped process {pid} ({name})."),
+            Ok(After::Ended) => say(format!("Stopped process {pid} ({name}).")),
             Ok(After::Changed) => {
                 eprintln!("Process {pid} ({name}) listens no more, so att did not stop it.");
             }
             Ok(After::PortFree) => {
-                println!("Process {pid} ({name}) listens no more, and it did not end yet.");
+                say(format!(
+                    "Process {pid} ({name}) listens no more, and it did not end yet."
+                ));
             }
             Ok(After::Listens) => {
                 eprintln!(

@@ -125,3 +125,17 @@ fn whoport_does_not_stop_a_client() {
     assert!(client.child.try_wait().expect("a state").is_none());
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
 }
+
+#[test]
+fn whoport_writes_only_json_with_json() {
+    let mut command = Command::new(this_binary());
+    command.args(SERVER);
+    let mut server = server(command);
+    let port = server.port.to_string();
+    let run = std::thread::spawn(move || att(&["whoport", &port, "--json", "--kill", "--yes"]));
+    server.child.wait().expect("the server ends");
+    let out = run.join().expect("att ends");
+    let list: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON only");
+    assert_eq!(list[0]["port"], server.port);
+    assert!(text(&out.stderr).contains("Stopped process"));
+}
