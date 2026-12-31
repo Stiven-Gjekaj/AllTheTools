@@ -77,12 +77,18 @@ impl Blocks for Device {
     }
 
     fn sync(&mut self) -> io::Result<()> {
-        // SAFETY: DKIOCSYNCHRONIZE takes no argument. A drive that does not
-        // know it gives an error, and the data is on the medium already.
+        // SAFETY: DKIOCSYNCHRONIZE takes no argument.
         #[allow(unsafe_code)]
-        unsafe {
-            libc::ioctl(self.file.as_raw_fd(), SYNCHRONIZE);
-        }
-        Ok(())
+        let done = unsafe { libc::ioctl(self.file.as_raw_fd(), SYNCHRONIZE) } == 0;
+        let result = if done {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        };
+        // A drive with no cache to empty does not know the call.
+        super::flushed(
+            result,
+            &[libc::ENOTTY, libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL],
+        )
     }
 }

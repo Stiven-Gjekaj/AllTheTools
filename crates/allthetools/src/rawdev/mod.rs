@@ -110,6 +110,16 @@ fn explain(error: io::Error, what: &str) -> anyhow::Error {
     anyhow::Error::new(error).context(format!("could not open {what}"))
 }
 
+/// The result of a flush of the cache of a drive. A drive that does not know
+/// the call gives one of the codes in `unknown`, and that is no fault. Each
+/// other error says that the data can be lost.
+pub fn flushed(result: io::Result<()>, unknown: &[i32]) -> io::Result<()> {
+    match result {
+        Err(error) if error.raw_os_error().is_some_and(|c| unknown.contains(&c)) => Ok(()),
+        other => other,
+    }
+}
+
 /// The disk numbers in a VOLUME_DISK_EXTENTS of Windows: a count of four
 /// bytes, four bytes of padding, then an extent of 24 bytes for each disk,
 /// which starts with its number.
@@ -129,7 +139,20 @@ pub fn parse_extents(bytes: &[u8]) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_extents;
+    use super::{flushed, parse_extents};
+    use std::io;
+
+    #[test]
+    fn a_failed_flush_is_an_error_and_an_unknown_call_is_not() {
+        let code = |n: i32| Err(io::Error::from_raw_os_error(n));
+        assert!(flushed(Ok(()), &[25]).is_ok());
+        assert!(flushed(code(25), &[22, 25]).is_ok());
+        assert_eq!(
+            flushed(code(5), &[22, 25]).unwrap_err().raw_os_error(),
+            Some(5)
+        );
+        assert!(flushed(Err(io::Error::other("lost")), &[22, 25]).is_err());
+    }
 
     #[test]
     fn extents_give_each_disk_number() {
