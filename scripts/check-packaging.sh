@@ -36,6 +36,9 @@ python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); assert m["versio
 dir="$(scripts/winget-manifest.sh "$version" "$work/SHA256SUMS" "$work/winget")"
 test "$(ls "$dir" | wc -l | tr -d ' ')" = 3
 grep -q "PackageVersion: ${version}" "$dir/Stiven-Gjekaj.AllTheTools.installer.yaml"
+# winget asks for the privacy policy, because att netquality uses the network.
+grep -q "^PrivacyUrl: .*/PRIVACY.md$" "$dir/Stiven-Gjekaj.AllTheTools.locale.en-US.yaml"
+grep -q "^LicenseUrl: .*/v${version}/LICENSE$" "$dir/Stiven-Gjekaj.AllTheTools.locale.en-US.yaml"
 
 # A SHA256SUMS that lacks a file stops each script, with the name of the file.
 grep -v 'apple-darwin' "$work/SHA256SUMS" > "$work/SHORT"
