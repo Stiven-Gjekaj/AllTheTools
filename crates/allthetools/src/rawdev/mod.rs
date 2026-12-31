@@ -67,9 +67,25 @@ pub fn find(name: &str) -> Result<Target> {
 
 /// Open the target. A drive opened for a write has no mounted volume while
 /// it stays open.
+///
+/// The person answered a question before an open for a write, so the drive
+/// is looked up again, and its size is checked after the open.
 pub fn open(target: &Target, write: bool) -> Result<Box<dyn Blocks>> {
     Ok(match target {
-        Target::Drive(disk) => Box::new(host::open(disk, write)?),
+        Target::Drive(disk) if write => {
+            let now = guard::again(disk, &disks::list()?)?;
+            let drive = host::open(&now, true)?;
+            if drive.size() != now.size {
+                anyhow::bail!(
+                    "{} has {} bytes, and the list of drives gave {}. Nothing was written",
+                    now.id,
+                    drive.size(),
+                    now.size
+                );
+            }
+            Box::new(drive)
+        }
+        Target::Drive(disk) => Box::new(host::open(disk, false)?),
         Target::File(path) => Box::new(file::FileBlocks::open(path, write)?),
     })
 }

@@ -49,6 +49,10 @@ pub struct Disk {
     /// a part of another drive, and not a drive.
     #[serde(skip)]
     pub stores: Vec<String>,
+    /// A number that the host gives to each drive that it attaches, and
+    /// never gives again. Linux 5.15 and later have it.
+    #[serde(skip)]
+    pub sequence: Option<String>,
 }
 
 /// One mount of a device.
@@ -626,6 +630,7 @@ pub fn linux(blocks: &[SysBlock], host: &LinuxHost<'_>) -> Vec<Disk> {
             partitions,
             mounts: mounted,
             root_unknown: !root_known,
+            sequence: text(get("diskseq")),
             ..Disk::default()
         });
     }
@@ -1276,6 +1281,7 @@ Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
                     ("dev", "8:16"),
                     ("device/vendor", "SanDisk"),
                     ("device/model", "Ultra Fit"),
+                    ("diskseq", "12"),
                 ]),
                 partitions: vec![SysPartition {
                     name: "sdb1".into(),
@@ -1333,6 +1339,7 @@ Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
         let stick = &disks[2];
         assert!(!stick.system);
         assert!(stick.removable);
+        assert_eq!(stick.sequence.as_deref(), Some("12"));
         assert_eq!(stick.bus.as_deref(), Some("USB"));
         assert_eq!(stick.model.as_deref(), Some("SanDisk Ultra Fit"));
         let part = &stick.partitions[0];

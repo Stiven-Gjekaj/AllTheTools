@@ -14,6 +14,7 @@ use std::io::BufRead;
 use anyhow::{Result, bail};
 
 use super::Target;
+use crate::disks::Disk;
 
 /// Refuse the system drive always, and a fixed drive with no `force`.
 pub fn check(target: &Target, force: bool) -> Result<()> {
@@ -51,6 +52,45 @@ pub fn check(target: &Target, force: bool) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Check that a name still means the drive that the person chose. A question
+/// can stay open for a long time, and another drive can get the name.
+pub fn same(chosen: &Disk, now: &Disk) -> Result<()> {
+    let parts = |disk: &Disk| -> Vec<(String, u64)> {
+        disk.partitions
+            .iter()
+            .map(|p| (p.id.clone(), p.size))
+            .collect()
+    };
+    if chosen.id != now.id
+        || chosen.raw_path != now.raw_path
+        || chosen.size != now.size
+        || chosen.model != now.model
+        || chosen.serial != now.serial
+        || chosen.bus != now.bus
+        || chosen.removable != now.removable
+        || chosen.sequence != now.sequence
+        || parts(chosen) != parts(now)
+    {
+        bail!(
+            "{} is not the same drive as before, so nothing changed. Run the command again",
+            chosen.id
+        );
+    }
+    Ok(())
+}
+
+/// Find the chosen drive in a new list, and do each check again. `--force`
+/// was given or was not necessary, and [`same`] sees a drive that is no
+/// longer removable.
+pub fn again(chosen: &Disk, list: &[Disk]) -> Result<Disk> {
+    let Some(now) = list.iter().find(|d| d.id == chosen.id) else {
+        bail!("{} is gone, so nothing changed", chosen.id);
+    };
+    same(chosen, now)?;
+    check(&Target::Drive(Box::new(now.clone())), true)?;
+    Ok(now.clone())
 }
 
 /// The answer that the person types: the name of the drive, or the name of
@@ -103,7 +143,7 @@ pub fn ask(target: &Target, effect: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::disks::Disk;
+    use crate::disks::Partition;
 
     fn drive(system: bool, removable: bool) -> Target {
         Target::Drive(Box::new(Disk {
@@ -137,6 +177,45 @@ mod tests {
         disk.stores = vec!["disk4s2".to_owned()];
         let error = check(&Target::Drive(disk), true).unwrap_err().to_string();
         assert!(error.contains("disk4s2"), "{error}");
+    }
+
+    #[test]
+    fn a_name_that_means_another_drive_is_refused() {
+        let chosen = Disk {
+            id: "sdb".to_owned(),
+            size: 64_000,
+            model: Some("Ultra Fit".to_owned()),
+            removable: true,
+            sequence: Some("12".to_owned()),
+            partitions: vec![Partition {
+                id: "sdb1".to_owned(),
+                size: 63_000,
+                ..Partition::default()
+            }],
+            ..Disk::default()
+        };
+        // The same drive can get or lose a mount while the question is open.
+        let mut mounted = chosen.clone();
+        mounted.partitions[0].mount = Some("/media/x".to_owned());
+        assert_eq!(again(&chosen, &[mounted.clone()]).unwrap(), mounted);
+
+        assert!(again(&chosen, &[]).is_err(), "the drive is gone");
+        let changes: [fn(&mut Disk); 9] = [
+            |d| d.size = 128_000,
+            |d| d.model = None,
+            |d| d.serial = Some("4C53".to_owned()),
+            |d| d.bus = Some("SATA".to_owned()),
+            |d| d.removable = false,
+            |d| d.sequence = Some("13".to_owned()),
+            |d| d.partitions.clear(),
+            |d| d.system = true,
+            |d| d.read_only = true,
+        ];
+        for (at, change) in changes.iter().enumerate() {
+            let mut now = chosen.clone();
+            change(&mut now);
+            assert!(again(&chosen, &[now]).is_err(), "change {at}");
+        }
     }
 
     #[test]

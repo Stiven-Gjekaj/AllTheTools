@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 
 use super::parse::{self, Disk, LinuxHost, SysBlock, SysPartition};
 
-const FILES: [&str; 8] = [
+const FILES: [&str; 9] = [
     "size",
     "removable",
     "ro",
@@ -18,6 +18,7 @@ const FILES: [&str; 8] = [
     "device/vendor",
     "device/serial",
     "loop/backing_file",
+    "diskseq",
 ];
 
 fn read_files(dir: &Path, names: &[&str]) -> BTreeMap<String, String> {
