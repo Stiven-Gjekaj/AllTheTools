@@ -95,7 +95,9 @@ pub fn run(args: Args) -> Result<i32> {
     Ok(if failed { 1 } else { 0 })
 }
 
-/// The path, and with `recursive` each path inside it. A folder or an entry that cannot be read goes to `errors`, and the
+/// The path, and with `recursive` each path inside it. A link inside is left
+/// out, because the mark of its target is on a file that the person did not
+/// name. A folder or an entry that cannot be read goes to `errors`, and the
 /// walk continues.
 fn collect(
     path: &Path,
@@ -122,8 +124,9 @@ fn collect(
         };
         let mut inside = Vec::new();
         for entry in entries {
-            match entry.map(|e| e.path()) {
-                Ok(entry) => inside.push(entry),
+            match entry.and_then(|e| Ok((e.file_type()?, e.path()))) {
+                Ok((kind, _)) if kind.is_symlink() => {}
+                Ok((_, entry)) => inside.push(entry),
                 Err(e) => errors.push((path.clone(), e)),
             }
         }
@@ -136,7 +139,7 @@ fn collect(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     /// A new folder for one test, which goes away with the test.
     struct Folder(PathBuf);
@@ -183,5 +186,19 @@ mod tests {
         if !root {
             assert_eq!(errors, ["tree/locked"]);
         }
+    }
+
+    #[test]
+    fn a_link_inside_is_left_out_and_a_named_link_is_not() {
+        let folder = Folder::new("links");
+        std::fs::create_dir(folder.0.join("tree")).unwrap();
+        std::fs::write(folder.0.join("outside"), "").unwrap();
+        symlink("../outside", folder.0.join("tree/link")).unwrap();
+        symlink("nowhere", folder.0.join("tree/dangling")).unwrap();
+        symlink("outside", folder.0.join("named")).unwrap();
+        let (paths, errors) = walk(&folder.0.join("tree"), &folder.0);
+        assert_eq!(paths, ["tree"]);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(walk(&folder.0.join("named"), &folder.0).0, ["named"]);
     }
 }
