@@ -79,6 +79,14 @@ pub fn shim(att: &str, words: &[&str]) -> String {
     )
 }
 
+/// True when the text is a file that [`shim`] made for this att, and not a
+/// script of a person that starts att.
+pub fn is_shim(text: &str, att: &str) -> bool {
+    text.strip_prefix(&format!("@\"{att}\" "))
+        .and_then(|rest| rest.strip_suffix(" %*\r\n@exit /b %ERRORLEVEL%\r\n"))
+        .is_some_and(|words| !words.contains('\n'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,5 +135,19 @@ mod tests {
             text,
             "@\"C:\\att\\att.exe\" clip copy %*\r\n@exit /b %ERRORLEVEL%\r\n"
         );
+    }
+
+    #[test]
+    fn only_a_file_of_att_link_is_a_shim() {
+        let att = "C:\\att\\att.exe";
+        assert!(is_shim(&shim(att, &["clip", "copy"]), att));
+        // A later version can give a name other words.
+        assert!(is_shim(&shim(att, &["hash"]), att));
+        assert!(!is_shim(&shim("C:\\other\\att.exe", &["hash"]), att));
+        let own = format!("@echo off\r\n\"{att}\" hexdump -c 8 %*\r\n");
+        assert!(!is_shim(&own, att));
+        let own = format!("@\"{att}\" hexdump %*\r\n@echo done\r\n@exit /b %ERRORLEVEL%\r\n");
+        assert!(!is_shim(&own, att));
+        assert!(!is_shim("", att));
     }
 }

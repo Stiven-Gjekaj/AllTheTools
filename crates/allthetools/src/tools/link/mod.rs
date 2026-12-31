@@ -118,7 +118,8 @@ fn file_name(name: &str) -> String {
 /// True when the file at `path` runs att.
 fn runs_att(path: &Path, att: &Path) -> bool {
     if cfg!(windows) {
-        std::fs::read_to_string(path).is_ok_and(|text| text.contains(&*att.to_string_lossy()))
+        std::fs::read_to_string(path)
+            .is_ok_and(|text| crate::alias::is_shim(&text, &att.to_string_lossy()))
     } else {
         std::fs::canonicalize(path)
             .is_ok_and(|target| std::fs::canonicalize(att).is_ok_and(|att| att == target))
