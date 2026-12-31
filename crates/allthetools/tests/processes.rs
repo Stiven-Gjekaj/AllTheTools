@@ -171,3 +171,72 @@ fn timeout_takes_a_time_that_the_clock_cannot_hold() {
     let out = att(&["timeout", "18000000000000000000", ATT, "--version"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
 }
+
+/// Start att timeout with a server as its command.
+#[cfg(unix)]
+fn timed_server(options: &[&str]) -> Server {
+    let mut command = Command::new(ATT);
+    command
+        .args(options)
+        .arg(this_binary())
+        .args(SERVER)
+        .stdin(Stdio::null());
+    server(command)
+}
+
+/// True when nothing listens on the port in the next two seconds or before.
+#[cfg(unix)]
+fn becomes_free(port: u16) -> bool {
+    (0..40).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+    })
+}
+
+#[cfg(unix)]
+fn send(signal: &str, pid: u32) {
+    let status = Command::new("kill")
+        .args(["-s", signal, &pid.to_string()])
+        .status()
+        .expect("kill starts");
+    assert!(status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signal_to_timeout_reaches_the_command() {
+    // A shell can start the tests with INT or HUP ignored, so they are not
+    // in this list.
+    for (signal, code) in [("TERM", 143), ("ALRM", 142)] {
+        let mut server = timed_server(&["timeout", "30"]);
+        send(signal, server.child.id());
+        let status = server.child.wait().expect("att ends");
+        assert_eq!(status.code(), Some(code), "{signal}");
+        assert!(becomes_free(server.port), "{signal} left the command");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_timeout_that_stops_a_timeout_leaves_no_command() {
+    let mut server = timed_server(&["timeout", "1", ATT, "timeout", "30"]);
+    let status = server.child.wait().expect("att ends");
+    assert_eq!(status.code(), Some(124));
+    assert!(becomes_free(server.port));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_kill_time_starts_with_a_signal_from_outside() {
+    let mut command = Command::new(ATT);
+    command
+        .args(["timeout", "-k", "0.2", "30"])
+        .args(["sh", "-c", "trap '' TERM; exec \"$0\" \"$@\""])
+        .arg(this_binary())
+        .args(SERVER);
+    let mut server = server(command);
+    send("TERM", server.child.id());
+    let status = server.child.wait().expect("att ends");
+    assert_eq!(status.code(), Some(137));
+    assert!(becomes_free(server.port));
+}
