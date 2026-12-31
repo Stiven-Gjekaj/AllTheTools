@@ -28,6 +28,25 @@ fn volumes(device: &str) -> Result<Vec<disks::Partition>> {
     Ok(disk.partitions.clone())
 }
 
+/// The first mount point of a device now. A desktop can mount a volume
+/// before att does.
+fn mount_of(device: &str) -> Option<String> {
+    let list = disks::list().ok()?;
+    list.iter()
+        .flat_map(disks::Disk::mounted)
+        .find(|m| m.device == device)
+        .map(|m| m.point)
+}
+
+/// Say on the error stream when the image has no mounted volume. An image
+/// with no volume can be what the person wants, so it is no error.
+fn note(attached: Vec<Attached>) -> Vec<Attached> {
+    if let Some(text) = parse::nothing_mounted(&attached) {
+        eprintln!("att mount: {text}");
+    }
+    attached
+}
+
 pub fn attach(image: &Path, kind: Kind, read_only: bool) -> Result<Vec<Attached>> {
     if matches!(kind, Kind::Dmg | Kind::Vhd | Kind::Vhdx) {
         bail!(
@@ -43,11 +62,14 @@ pub fn attach(image: &Path, kind: Kind, read_only: bool) -> Result<Vec<Attached>
         }
         let text = host::text("udisksctl", &args, None)?;
         let device = parse::udisks_loop(&text).context("udisksctl named no loop device")?;
-        let mount = |part: &str| {
-            host::text("udisksctl", &["mount", "--block-device", part], None)
-                .ok()
-                .and_then(|t| parse::udisks_mount(&t))
-        };
+        let mount =
+            |part: &str| match host::text("udisksctl", &["mount", "--block-device", part], None) {
+                Ok(text) => parse::udisks_mount(&text),
+                Err(error) => mount_of(part).or_else(|| {
+                    eprintln!("att mount: could not mount {part}: {error:#}");
+                    None
+                }),
+            };
         let parts = volumes(&device)?;
         // A disc image has its file system on the loop device itself, so the
         // device is the one line, with its mount point.
@@ -57,7 +79,7 @@ pub fn attach(image: &Path, kind: Kind, read_only: bool) -> Result<Vec<Attached>
                 device,
                 filesystem: None,
             });
-            return Ok(out);
+            return Ok(note(out));
         }
         out.push(Attached {
             device,
@@ -70,7 +92,7 @@ pub fn attach(image: &Path, kind: Kind, read_only: bool) -> Result<Vec<Attached>
                 filesystem: part.filesystem,
             });
         }
-        return Ok(out);
+        return Ok(note(out));
     }
 
     if !is_root() {
@@ -100,17 +122,26 @@ pub fn attach(image: &Path, kind: Kind, read_only: bool) -> Result<Vec<Attached>
         if read_only {
             args.splice(0..0, ["-o", "ro"]);
         }
-        let mounted = host::output("mount", &args, None).is_ok();
-        if !mounted {
-            let _ = std::fs::remove_dir(&point);
-        }
+        let mounted = match host::output("mount", &args, None) {
+            Ok(_) => true,
+            Err(error) => {
+                eprintln!("att mount: could not mount {part}: {error:#}");
+                let _ = std::fs::remove_dir(&point);
+                false
+            }
+        };
         out.push(Attached {
             device: part.clone(),
             mount: mounted.then_some(point),
             filesystem: None,
         });
     }
-    Ok(out)
+    Ok(note(out))
+}
+
+/// The image file of a loop device. A device with no image has none.
+fn backing_file(name: &str) -> Option<String> {
+    std::fs::read_to_string(format!("/sys/block/{name}/loop/backing_file")).ok()
 }
 
 /// The loop device of an image file, from the backing file of each loop
@@ -122,7 +153,7 @@ fn loop_of(image: &Path) -> Result<Option<String>> {
         if !name.starts_with("loop") {
             continue;
         }
-        if let Ok(backing) = std::fs::read_to_string(entry.path().join("loop/backing_file"))
+        if let Some(backing) = backing_file(&name)
             && Path::new(backing.trim()) == full
         {
             return Ok(Some(format!("/dev/{name}")));
@@ -143,34 +174,53 @@ pub fn detach(target: &str) -> Result<String> {
     };
     let list = disks::list()?;
     let disk = disks::parse::select(&list, &device)?;
-    let mut mounted: Vec<(String, String)> = disk
-        .partitions
-        .iter()
-        .filter_map(|p| p.mount.clone().map(|m| (p.path.clone(), m)))
-        .collect();
-    if mounted.is_empty() && disk.partitions.is_empty() {
-        // A disc image mounts the loop device itself, and the drive list
-        // does not show that mount. Try it, and ignore a device that has no
-        // mount.
-        mounted.push((disk.path.clone(), String::new()));
-    }
-    if host::on_path("udisksctl") {
-        for (part, _) in &mounted {
-            let _ = host::output("udisksctl", &["unmount", "--block-device", part], None);
-        }
-        host::output(
-            "udisksctl",
-            &["loop-delete", "--block-device", &disk.path],
-            None,
-        )?;
-    } else {
-        for (part, point) in &mounted {
-            let _ = host::output("umount", &[part], None);
-            if point.starts_with("/mnt/att/") {
-                let _ = std::fs::remove_dir(point);
+    let mounted = parse::detachable(disk)?;
+    let backing = backing_file(&disk.id);
+    let udisks = host::on_path("udisksctl");
+    let mut failed = None;
+    for mount in &mounted {
+        let result = if udisks {
+            let args = ["unmount", "--block-device", &mount.device];
+            host::output("udisksctl", &args, None)
+        } else {
+            host::output("umount", &[&mount.point], None)
+        };
+        match result {
+            Ok(_) if mount.point.starts_with("/mnt/att/") => {
+                let _ = std::fs::remove_dir(&mount.point);
             }
+            Ok(_) => {}
+            Err(error) => failed = failed.or(Some(error)),
         }
+    }
+    // Another program can unmount a volume first, and that is no fault. So
+    // the new list decides, and not the error of the command.
+    if let Some(mount) = parse::still_mounted(&disk.id, &disks::list()?) {
+        let text = format!(
+            "{} is still mounted at {}, so the image stays attached",
+            mount.device, mount.point
+        );
+        return Err(match failed {
+            Some(error) => error.context(text),
+            None => anyhow::anyhow!(text),
+        });
+    }
+    if udisks {
+        let args = ["loop-delete", "--block-device", &disk.path];
+        host::output("udisksctl", &args, None)?;
+    } else {
         host::output("losetup", &["--detach", &disk.path], None)?;
     }
-    Ok(disk.path.clone())
+    // The kernel gives success for a device that is in use, and detaches it
+    // after the last program closes it.
+    for _ in 0..20 {
+        if backing.is_none() || backing_file(&disk.id) != backing {
+            return Ok(disk.path.clone());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    bail!(
+        "a program still uses {}. The kernel detaches it when that program closes it. Do not change the image before that",
+        disk.path
+    )
 }

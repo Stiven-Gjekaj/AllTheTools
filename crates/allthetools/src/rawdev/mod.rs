@@ -32,7 +32,7 @@ use crate::disks::{self, Disk};
 
 /// What a tool opened.
 pub enum Target {
-    Drive(Disk),
+    Drive(Box<Disk>),
     File(std::path::PathBuf),
 }
 
@@ -61,14 +61,31 @@ pub fn find(name: &str) -> Result<Target> {
         return Ok(Target::File(path.to_path_buf()));
     }
     let list = disks::list()?;
-    Ok(Target::Drive(disks::parse::select(&list, name)?.clone()))
+    let disk = disks::parse::select(&list, name)?;
+    Ok(Target::Drive(Box::new(disk.clone())))
 }
 
 /// Open the target. A drive opened for a write has no mounted volume while
 /// it stays open.
+///
+/// The person answered a question before an open for a write, so the drive
+/// is looked up again, and its size is checked after the open.
 pub fn open(target: &Target, write: bool) -> Result<Box<dyn Blocks>> {
     Ok(match target {
-        Target::Drive(disk) => Box::new(host::open(disk, write)?),
+        Target::Drive(disk) if write => {
+            let now = guard::again(disk, &disks::list()?)?;
+            let drive = host::open(&now, true)?;
+            if drive.size() != now.size {
+                anyhow::bail!(
+                    "{} has {} bytes, and the list of drives gave {}. Nothing was written",
+                    now.id,
+                    drive.size(),
+                    now.size
+                );
+            }
+            Box::new(drive)
+        }
+        Target::Drive(disk) => Box::new(host::open(disk, false)?),
         Target::File(path) => Box::new(file::FileBlocks::open(path, write)?),
     })
 }
@@ -93,6 +110,16 @@ fn explain(error: io::Error, what: &str) -> anyhow::Error {
     anyhow::Error::new(error).context(format!("could not open {what}"))
 }
 
+/// The result of a flush of the cache of a drive. A drive that does not know
+/// the call gives one of the codes in `unknown`, and that is no fault. Each
+/// other error says that the data can be lost.
+pub fn flushed(result: io::Result<()>, unknown: &[i32]) -> io::Result<()> {
+    match result {
+        Err(error) if error.raw_os_error().is_some_and(|c| unknown.contains(&c)) => Ok(()),
+        other => other,
+    }
+}
+
 /// The disk numbers in a VOLUME_DISK_EXTENTS of Windows: a count of four
 /// bytes, four bytes of padding, then an extent of 24 bytes for each disk,
 /// which starts with its number.
@@ -112,7 +139,20 @@ pub fn parse_extents(bytes: &[u8]) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_extents;
+    use super::{flushed, parse_extents};
+    use std::io;
+
+    #[test]
+    fn a_failed_flush_is_an_error_and_an_unknown_call_is_not() {
+        let code = |n: i32| Err(io::Error::from_raw_os_error(n));
+        assert!(flushed(Ok(()), &[25]).is_ok());
+        assert!(flushed(code(25), &[22, 25]).is_ok());
+        assert_eq!(
+            flushed(code(5), &[22, 25]).unwrap_err().raw_os_error(),
+            Some(5)
+        );
+        assert!(flushed(Err(io::Error::other("lost")), &[22, 25]).is_err());
+    }
 
     #[test]
     fn extents_give_each_disk_number() {

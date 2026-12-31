@@ -1,15 +1,15 @@
 //! The host file of the drive list on Linux: /sys/block, the database of
-//! udev in /run/udev/data, and /proc/self/mountinfo. A standard user reads
-//! all three.
+//! udev in /run/udev/data, /proc/self/mountinfo, /proc/swaps, and
+//! /sys/fs/btrfs. A standard user reads each one.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use super::parse::{self, Disk, SysBlock, SysPartition};
+use super::parse::{self, Disk, LinuxHost, SysBlock, SysPartition};
 
-const FILES: [&str; 7] = [
+const FILES: [&str; 9] = [
     "size",
     "removable",
     "ro",
@@ -17,6 +17,8 @@ const FILES: [&str; 7] = [
     "device/model",
     "device/vendor",
     "device/serial",
+    "loop/backing_file",
+    "diskseq",
 ];
 
 fn read_files(dir: &Path, names: &[&str]) -> BTreeMap<String, String> {
@@ -28,6 +30,18 @@ fn read_files(dir: &Path, names: &[&str]) -> BTreeMap<String, String> {
                 .map(|v| ((*name).to_owned(), v))
         })
         .collect()
+}
+
+/// The names in a directory. A directory that does not exist has none.
+fn names_in(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn list() -> Result<Vec<Disk>> {
@@ -63,15 +77,31 @@ pub fn list() -> Result<Vec<Disk>> {
     }
     let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     let udev = |dev: &str| std::fs::read_to_string(format!("/run/udev/data/b{dev}")).ok();
-    let slaves = |name: &str| {
-        std::fs::read_dir(format!("/sys/class/block/{name}/slaves"))
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
+    let swaps = std::fs::read_to_string("/proc/swaps").unwrap_or_default();
+    let slaves = |name: &str| names_in(Path::new(&format!("/sys/class/block/{name}/slaves")));
+    let device = |path: &str| {
+        let full = std::fs::canonicalize(path).ok()?;
+        // The kernel writes `!` in /sys for a slash in a name.
+        let name = full.strip_prefix("/dev").ok()?.to_string_lossy();
+        Some(name.replace('/', "!"))
+    };
+    let btrfs_root = Path::new("/sys/fs/btrfs");
+    let btrfs = |name: &str| {
+        names_in(btrfs_root)
+            .iter()
+            .map(|id| names_in(&btrfs_root.join(id).join("devices")))
+            .find(|devices| devices.iter().any(|d| d == name))
             .unwrap_or_default()
     };
-    Ok(parse::linux(&blocks, &mountinfo, &udev, &slaves))
+    Ok(parse::linux(
+        &blocks,
+        &LinuxHost {
+            mountinfo: &mountinfo,
+            swaps: &swaps,
+            udev: &udev,
+            slaves: &slaves,
+            device: &device,
+            btrfs: &btrfs,
+        },
+    ))
 }

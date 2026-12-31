@@ -3,7 +3,11 @@
 //!
 //! This module makes no system call, so its tests run on every host.
 
+use std::path::Path;
+
 use serde::Serialize;
+
+use crate::disks::parse::unescape;
 
 /// One mounted volume, with sizes in bytes.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
@@ -41,26 +45,14 @@ pub fn mount_line(line: &str) -> Option<(String, String, String)> {
     Some((source, mount, fstype))
 }
 
-fn unescape(field: &str) -> String {
-    let bytes = field.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\'
-            && i + 3 < bytes.len()
-            && bytes[i + 1..i + 4]
-                .iter()
-                .all(|b| (b'0'..=b'7').contains(b))
-        {
-            let n = (bytes[i + 1] - b'0') * 64 + (bytes[i + 2] - b'0') * 8 + (bytes[i + 3] - b'0');
-            out.push(n);
-            i += 4;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+/// The volume with the longest mount point that starts the full path. It
+/// compares whole names, so `/mnt/ab` is not in `/mnt/a`. Of two mounts at
+/// one point, the later one hides the other.
+pub fn by_path<'a>(full: &Path, volumes: &'a [Volume]) -> Option<&'a Volume> {
+    volumes
+        .iter()
+        .filter(|v| full.starts_with(&v.mount))
+        .max_by_key(|v| v.mount.len())
 }
 
 /// The volumes to show: each one with a size, unless `all` asks for each
@@ -133,8 +125,27 @@ mod tests {
             ))
         );
         assert_eq!(mount_line("short"), None);
-        assert_eq!(unescape("a\\134b"), "a\\b");
-        assert_eq!(unescape("end\\04"), "end\\04");
+    }
+
+    // The paths have the form of Linux, which is the host that uses this.
+    #[test]
+    fn by_path_takes_the_longest_mount_point_of_whole_names() {
+        let at = |source: &str, mount: &str| Volume {
+            source: source.to_owned(),
+            mount: mount.to_owned(),
+            ..Volume::default()
+        };
+        let list = [
+            at("root", "/"),
+            at("old", "/mnt/a"),
+            at("new", "/mnt/a"),
+            at("deep", "/mnt/a/b"),
+        ];
+        let source = |path: &str| by_path(Path::new(path), &list).map(|v| v.source.as_str());
+        assert_eq!(source("/mnt/a/b/c.txt"), Some("deep"));
+        assert_eq!(source("/mnt/a/sub/c.txt"), Some("new"));
+        assert_eq!(source("/mnt/ab/c.txt"), Some("root"));
+        assert_eq!(by_path(Path::new("/x"), &list[1..]), None);
     }
 
     #[test]

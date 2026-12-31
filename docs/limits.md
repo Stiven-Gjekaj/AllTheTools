@@ -23,6 +23,10 @@ a patch release.
   size, and a fake that wraps at a power of two. It can miss a fake that
   wraps at another size, and a fake with a large cache, as f3probe can.
   `att surface --write` finds both, and erases the drive.
+- **`att eject`**, `att flash`, `att probe` and `att surface --write` refuse
+  each drive when `att` cannot tell which drive holds the running system. On
+  Linux this is so on a live system, in a container, and with `/` on a
+  network or in memory. A file as the target is still permitted.
 - **`att flash`** writes an image as it is. It does not extract an archive
   such as `.xz` or `.zip`, and it refuses one.
 - **`att du`** on Windows counts the length of each file, and not the space on

@@ -94,9 +94,9 @@ fn rows(disk: &Disk, drives_only: bool) -> Vec<Vec<String>> {
         disk.id.clone(),
         short(disk.size),
         disk.bus.clone().unwrap_or_default(),
-        String::new(),
-        String::new(),
-        String::new(),
+        disk.filesystem.clone().unwrap_or_default(),
+        disk.label.clone().unwrap_or_default(),
+        disk.mount.clone().unwrap_or_default(),
         model,
     ]];
     if drives_only {
@@ -132,6 +132,18 @@ mod tests {
         assert_eq!(short(512), "512B");
         assert_eq!(short(500_277_792_768), "465.9G");
         assert_eq!(short(576_716_800), "550.0M");
+    }
+
+    #[test]
+    fn a_drive_with_no_partition_table_shows_its_own_file_system() {
+        let disk = Disk {
+            id: "sdb".to_owned(),
+            filesystem: Some("vfat".to_owned()),
+            label: Some("STICK".to_owned()),
+            mount: Some("/media/x".to_owned()),
+            ..Disk::default()
+        };
+        assert_eq!(rows(&disk, false)[0][3..6], ["vfat", "STICK", "/media/x"]);
     }
 
     #[test]

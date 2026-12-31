@@ -167,6 +167,9 @@ fn lsblk() {
         "system",
         "read_only",
         "virtual_disk",
+        "filesystem",
+        "label",
+        "mount",
         "partitions",
     ]);
     holds::<crate::disks::parse::Partition>(&[

@@ -14,7 +14,7 @@ fn quoted(path: &Path) -> Result<String> {
     // canonicalize gives the \\?\ form, which Mount-DiskImage refuses.
     let text = full.to_string_lossy();
     let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
-    Ok(text.replace('\'', "''"))
+    Ok(parse::quote(text))
 }
 
 pub fn attach(image: &Path, kind: Kind, read_only: bool) -> Result<Vec<Attached>> {
@@ -49,10 +49,9 @@ pub fn detach(target: &str) -> Result<String> {
             quoted(path)?
         )
     } else {
-        let letter = target.trim_end_matches('\\').trim_end_matches(':');
-        if letter.len() != 1 {
+        let Some(letter) = parse::letter(target) else {
             bail!("give the image file or its drive letter, such as F:");
-        }
+        };
         format!("Get-Volume -DriveLetter {letter} | Get-DiskImage | Dismount-DiskImage | Out-Null")
     };
     host::powershell(&script)?;

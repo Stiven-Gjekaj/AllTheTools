@@ -5,8 +5,10 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+
+use crate::disks::{Disk, parse::Mounted};
 
 /// The kind of an image file, from its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +120,66 @@ pub fn udisks_loop(text: &str) -> Option<String> {
 pub fn udisks_mount(text: &str) -> Option<String> {
     let (_, point) = text.trim().split_once(" at ")?;
     Some(point.trim().trim_end_matches('.').to_owned())
+}
+
+/// What to say to a person when an image is attached and no volume of it is
+/// mounted.
+pub fn nothing_mounted(attached: &[Attached]) -> Option<String> {
+    let device = &attached.first()?.device;
+    attached.iter().all(|a| a.mount.is_none()).then(|| {
+        format!(
+            "no volume was mounted. The image stays attached as {device}, and `att mount --detach {device}` detaches it"
+        )
+    })
+}
+
+/// Check that a Linux drive is a loop device that may go, and give its
+/// mounts in the order to unmount them.
+pub fn detachable(disk: &Disk) -> Result<Vec<Mounted>> {
+    let number = disk.id.strip_prefix("loop").unwrap_or_default();
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        bail!(
+            "{} is not a disk image. att eject makes a drive safe to remove",
+            disk.id
+        );
+    }
+    if disk.system {
+        bail!("{} holds a part of the running system", disk.id);
+    }
+    if let Some(by) = disk.held.first() {
+        bail!(
+            "{} is in use by {by}. Close it first, and try again",
+            disk.id
+        );
+    }
+    let mut mounted = disk.mounted();
+    mounted.reverse();
+    Ok(mounted)
+}
+
+/// A mount that the drive with this name still has, in a new list.
+pub fn still_mounted(id: &str, list: &[Disk]) -> Option<Mounted> {
+    list.iter().find(|d| d.id == id)?.mounted().pop()
+}
+
+/// A text for a PowerShell string in single quotes. PowerShell also reads the
+/// curly quotes as single quotes, so each one is doubled.
+pub fn quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        out.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The letter of a drive that a person names: `F`, `F:` or `F:\`.
+pub fn letter(target: &str) -> Option<char> {
+    let mut chars = target.trim_end_matches('\\').trim_end_matches(':').chars();
+    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
+    chars.next().is_none().then_some(letter)
 }
 
 /// One volume of a mounted image on Windows, from Get-Volume in JSON.
@@ -241,6 +303,82 @@ mod tests {
             udisks_mount("Mounted /dev/loop3 at /media/me/Ubuntu 24.04 LTS amd64\n").as_deref(),
             Some("/media/me/Ubuntu 24.04 LTS amd64")
         );
+    }
+
+    #[test]
+    fn an_image_with_no_mounted_volume_gets_a_note() {
+        let one = |device: &str, mount: Option<&str>| Attached {
+            device: device.to_owned(),
+            mount: mount.map(str::to_owned),
+            filesystem: None,
+        };
+        let text = nothing_mounted(&[one("/dev/loop3", None), one("/dev/loop3p1", None)]);
+        assert!(text.unwrap().contains("--detach /dev/loop3`"));
+        assert_eq!(
+            nothing_mounted(&[one("/dev/loop3", None), one("/dev/loop3p1", Some("/mnt/a"))]),
+            None
+        );
+        assert_eq!(nothing_mounted(&[]), None);
+    }
+
+    #[test]
+    fn only_a_loop_device_that_is_free_may_go() {
+        let mount = |point: &str| Mounted {
+            device: "/dev/loop3".to_owned(),
+            point: point.to_owned(),
+        };
+        let image = Disk {
+            id: "loop3".to_owned(),
+            mounts: vec![mount("/mnt/a"), mount("/mnt/a/b")],
+            ..Disk::default()
+        };
+        assert_eq!(
+            detachable(&image).unwrap(),
+            [mount("/mnt/a/b"), mount("/mnt/a")]
+        );
+        for id in ["sdb", "loop", "loopback", "loop3p1", "dm-0", "nvme0n1"] {
+            let other = Disk {
+                id: id.to_owned(),
+                ..image.clone()
+            };
+            assert!(detachable(&other).is_err(), "{id}");
+        }
+        let held = Disk {
+            held: vec!["dm-0".to_owned()],
+            ..image.clone()
+        };
+        assert!(detachable(&held).is_err());
+        let system = Disk {
+            system: true,
+            ..image.clone()
+        };
+        assert!(detachable(&system).is_err());
+
+        assert_eq!(
+            still_mounted("loop3", std::slice::from_ref(&image)),
+            Some(mount("/mnt/a/b"))
+        );
+        assert_eq!(still_mounted("loop4", &[image]), None);
+    }
+
+    #[test]
+    fn quote_doubles_each_quote_of_powershell() {
+        assert_eq!(quote(r"C:\My disk.iso"), r"C:\My disk.iso");
+        assert_eq!(quote("it's"), "it''s");
+        assert_eq!(quote("Stiven\u{2019}s"), "Stiven\u{2019}\u{2019}s");
+        for c in ['\u{2018}', '\u{201a}', '\u{201b}'] {
+            assert_eq!(quote(&format!("a{c}b")), format!("a{c}{c}b"));
+        }
+    }
+
+    #[test]
+    fn letter_takes_one_letter_only() {
+        for name in ["F", "F:", "F:\\"] {
+            assert_eq!(letter(name), Some('F'), "{name}");
+        }
+        for name in ["", ":", "5", ";", "*:", "FG:", "\u{e9}:"] {
+            assert_eq!(letter(name), None, "{name}");
+        }
     }
 
     #[test]
