@@ -9,6 +9,8 @@
 //!
 //! This module makes no system call, so its tests run on every host.
 
+use std::ffi::OsString;
+
 use super::digest::Algorithm;
 
 /// One line of a list.
@@ -16,7 +18,7 @@ use super::digest::Algorithm;
 pub struct Line {
     pub algorithm: Algorithm,
     pub digest: String,
-    pub name: String,
+    pub name: OsString,
 }
 
 /// What one line of a list says.
@@ -31,24 +33,60 @@ pub enum Read {
     Unknown,
 }
 
-/// Read one line.
-pub fn line(text: &str) -> Read {
-    let text = text.trim_end_matches(['\r', '\n']);
+/// Read one line. A name on Linux and macOS is bytes and not always text, so
+/// the line is bytes too.
+pub fn line(line: &(impl AsRef<[u8]> + ?Sized)) -> Read {
+    let line = line.as_ref();
     // Some programs of Windows start a file with a byte order mark.
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
+    // One character for each byte, which `name_of` turns back. Each mark of
+    // the two forms is ASCII, so no other byte can look like one.
+    let text: String = line.iter().map(|&b| char::from(b)).collect();
+    let text = text.trim_end_matches(['\r', '\n']);
     if text.trim().is_empty() || text.starts_with('#') {
         return Read::Nothing;
     }
-    let line = match text.strip_prefix('\\') {
+    let parts = match text.strip_prefix('\\') {
         // Without the backslash at the start, a backslash in the name is a
         // character as each other.
-        None => checksum(text),
-        Some(text) => checksum(text).and_then(|line| {
-            let name = unescape(&line.name)?;
-            Some(Line { name, ..line })
-        }),
+        None => checksum(text).map(|(algorithm, digest, name)| (algorithm, digest, name.into())),
+        Some(text) => checksum(text)
+            .and_then(|(algorithm, digest, name)| Some((algorithm, digest, unescape(name)?))),
     };
-    line.map_or(Read::Unknown, Read::Line)
+    parts
+        .and_then(|(algorithm, digest, name)| {
+            Some(Line {
+                algorithm,
+                digest: digest.to_ascii_lowercase(),
+                name: name_of(&name)?,
+            })
+        })
+        .map_or(Read::Unknown, Read::Line)
+}
+
+/// The name behind one character for each byte. On Windows a name is text,
+/// so bytes that are not UTF-8 give None there.
+fn name_of(name: &str) -> Option<OsString> {
+    let bytes = name.chars().map(|c| c as u8).collect();
+    #[cfg(unix)]
+    return Some(std::os::unix::ffi::OsStringExt::from_vec(bytes));
+    #[cfg(not(unix))]
+    return String::from_utf8(bytes).ok().map(OsString::from);
+}
+
+/// The text of a list in UTF-16, which a redirection of Windows PowerShell
+/// writes. None is a list in another encoding.
+pub fn utf_16(list: &[u8]) -> Option<String> {
+    let read: fn([u8; 2]) -> u16 = match list {
+        [0xff, 0xfe, ..] => u16::from_le_bytes,
+        [0xfe, 0xff, ..] => u16::from_be_bytes,
+        _ => return None,
+    };
+    let units: Vec<u16> = list[2..]
+        .chunks_exact(2)
+        .map(|pair| read([pair[0], pair[1]]))
+        .collect();
+    Some(String::from_utf16_lossy(&units))
 }
 
 /// The name behind its escapes. It reads the name one time from left to
@@ -85,18 +123,15 @@ pub fn escape(name: &str, windows: bool) -> (String, bool) {
     }
 }
 
-fn checksum(text: &str) -> Option<Line> {
+/// The algorithm, the digest and the name of a line.
+fn checksum(text: &str) -> Option<(Algorithm, &str, &str)> {
     // BSD: TAG (name) = digest
     if let Some((left, digest)) = text.rsplit_once(") = ")
         && let Some((tag, name)) = left.split_once(" (")
         && let Some(algorithm) = Algorithm::from_tag(tag)
         && is_hex(digest, algorithm)
     {
-        return Some(Line {
-            algorithm,
-            digest: digest.to_ascii_lowercase(),
-            name: name.to_owned(),
-        });
+        return Some((algorithm, digest, name));
     }
     // GNU: digest, a space, a space or a star, name
     let (digest, rest) = text.split_once(' ')?;
@@ -105,11 +140,7 @@ fn checksum(text: &str) -> Option<Line> {
     if !is_hex(digest, algorithm) || name.is_empty() {
         return None;
     }
-    Some(Line {
-        algorithm,
-        digest: digest.to_ascii_lowercase(),
-        name: name.to_owned(),
-    })
+    Some((algorithm, digest, name))
 }
 
 fn is_hex(digest: &str, algorithm: Algorithm) -> bool {
@@ -136,7 +167,7 @@ mod tests {
         let expected = Line {
             algorithm: Algorithm::Sha256,
             digest: DIGEST.to_owned(),
-            name: "my file.iso".to_owned(),
+            name: "my file.iso".into(),
         };
         assert_eq!(good(&format!("{DIGEST}  my file.iso")), expected);
         assert_eq!(good(&format!("{DIGEST} *my file.iso\r\n")), expected);
@@ -170,6 +201,16 @@ mod tests {
     #[test]
     fn a_byte_order_mark_does_not_hide_the_first_line() {
         assert_eq!(good(&format!("\u{feff}{DIGEST}  a")).name, "a");
+    }
+
+    #[test]
+    fn a_name_keeps_its_characters_that_are_not_ascii() {
+        assert_eq!(
+            good(&format!("{DIGEST}  caf\u{e9} \u{4e16}")).name,
+            "caf\u{e9} \u{4e16}"
+        );
+        let text = format!(r"\{DIGEST}  \\caf") + "\u{e9}";
+        assert_eq!(good(&text).name, "\\caf\u{e9}");
     }
 
     #[test]
