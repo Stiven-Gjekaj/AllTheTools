@@ -2,6 +2,7 @@
 //! it a drive in memory with bad sectors, and no test opens a real drive.
 
 use std::io;
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -189,17 +190,30 @@ pub fn write(
 ) -> Result<Report> {
     let started = Instant::now();
     let (mut report, chunk) = start(drive, options);
+    let refused = write_pass(drive, options, seed, chunk, &mut report, progress)?;
+    drive.sync()?;
+    read_back(drive, options, seed, chunk, refused, &mut report, progress)?;
+    report.seconds = started.elapsed().as_secs_f64();
+    Ok(report)
+}
+
+/// Write the pattern to each sector. It gives the parts that refused it.
+fn write_pass(
+    drive: &mut dyn Blocks,
+    options: &Options,
+    seed: u64,
+    chunk: usize,
+    report: &mut Report,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Vec<Range<u64>>> {
     let size = report.size;
     let sector = report.sector as usize;
     let mut buffer = Aligned::new(chunk);
-    let mut back = Aligned::new(chunk);
     // The parts that refused the write, in order, from start to end. A part
     // and not each sector, because a drive can refuse millions of them.
-    let mut refused: Vec<std::ops::Range<u64>> = Vec::new();
-
+    let mut refused: Vec<Range<u64>> = Vec::new();
     // The last place that took a write, or that read.
     let mut good = None;
-
     // The total is twice the size: one pass to write and one to read.
     let mut offset = 0;
     while offset < size {
@@ -229,14 +243,14 @@ pub fn write(
                 && lost(drive, &e, good)
                 && (gone(&e) || {
                     let place = good.unwrap_or(offset);
-                    pattern(seed, place, &mut back[..sector]);
-                    drive.write_at(place, &back[..sector]).is_err()
+                    pattern(seed, place, &mut buffer[..sector]);
+                    drive.write_at(place, &buffer[..sector]).is_err()
                 })
             {
                 return Err(went_away(offset, &e, 0));
             }
         }
-        note_slow(&mut report, offset, begin.elapsed(), options);
+        note_slow(report, offset, begin.elapsed(), options);
         offset += len as u64;
         progress(offset, size * 2);
         if offset >= REFUSED && refused.first() == Some(&(0..offset)) {
@@ -246,10 +260,25 @@ pub fn write(
             );
         }
     }
-    drive.sync()?;
+    Ok(refused)
+}
 
+/// Read each sector back and compare it with the pattern.
+fn read_back(
+    drive: &mut dyn Blocks,
+    options: &Options,
+    seed: u64,
+    chunk: usize,
+    refused: Vec<Range<u64>>,
+    report: &mut Report,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<()> {
+    let size = report.size;
+    let sector = report.sector as usize;
+    let mut buffer = Aligned::new(chunk);
+    let mut back = Aligned::new(chunk);
     let mut refused = refused.into_iter().peekable();
-    good = None;
+    let mut good = None;
     let mut offset = 0;
     while offset < size {
         let len = span(size, offset, chunk);
@@ -278,13 +307,12 @@ pub fn write(
         {
             return Err(went_away(offset, &e, before));
         }
-        note_slow(&mut report, offset, begin.elapsed(), options);
+        note_slow(report, offset, begin.elapsed(), options);
         offset += len as u64;
         report.checked = offset;
         progress(size + offset, size * 2);
     }
-    report.seconds = started.elapsed().as_secs_f64();
-    Ok(report)
+    Ok(())
 }
 
 #[cfg(test)]
