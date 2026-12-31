@@ -28,6 +28,10 @@ pub struct Socket {
     pub state: Option<String>,
     pub pid: Option<u32>,
     pub process: Option<String>,
+    /// True when no process holds the socket, such as a connection of Linux
+    /// that waits after its end. The JSON does not name it.
+    #[serde(skip)]
+    pub free: bool,
 }
 
 impl Socket {
@@ -162,7 +166,7 @@ pub fn linux(proto: Proto, text: &str) -> Vec<(Socket, u64)> {
             let (address, port) = linux_end(fields.get(1)?)?;
             let (remote, remote_port) = linux_end(fields.get(2)?)?;
             let state = u8::from_str_radix(fields.get(3)?, 16).ok()?;
-            let inode = fields.get(9)?.parse().ok()?;
+            let inode: u64 = fields.get(9)?.parse().ok()?;
             let connected = remote_port != 0;
             Some((
                 Socket {
@@ -173,6 +177,7 @@ pub fn linux(proto: Proto, text: &str) -> Vec<(Socket, u64)> {
                     state: (proto == Proto::Tcp).then(|| linux_state(state).to_owned()),
                     pid: None,
                     process: None,
+                    free: inode == 0,
                 },
                 inode,
             ))
@@ -195,6 +200,14 @@ pub fn with_owners(socket: Socket, owners: &[(u32, String)]) -> Vec<Socket> {
             ..socket.clone()
         })
         .collect()
+}
+
+/// The number of sockets whose process this user cannot see.
+pub fn hidden(sockets: &[Socket]) -> usize {
+    sockets
+        .iter()
+        .filter(|s| s.pid.is_none() && !s.free)
+        .count()
 }
 
 /// The number of the socket in a link of /proc/<pid>/fd, as `socket:[1234]`.
@@ -248,6 +261,7 @@ pub fn lsof(text: &str) -> Vec<Socket> {
                     state: None,
                     pid,
                     process: command.clone(),
+                    free: false,
                 });
             }
             'n' => {
@@ -404,6 +418,17 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1].process.as_deref(), Some("server"));
         assert_eq!(targets(&lines)[0].pid, 20);
+    }
+
+    #[test]
+    fn a_socket_that_no_process_holds_is_not_hidden() {
+        // The kernel gives the inode 0 to a connection in TIME_WAIT.
+        let text = format!(
+            "{TCP}   2: 0F02000A:C8F4 22D8B85D:01BB 06 00000000:00000000 03:00000BB8 00000000     0        0 0 3 0000000000000000\n"
+        );
+        let sockets: Vec<Socket> = linux(Proto::Tcp, &text).into_iter().map(|s| s.0).collect();
+        assert_eq!(sockets.len(), 3);
+        assert_eq!(hidden(&sockets), 2);
     }
 
     #[test]

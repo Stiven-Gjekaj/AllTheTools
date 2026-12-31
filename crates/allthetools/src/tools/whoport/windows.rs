@@ -93,6 +93,7 @@ pub fn sockets() -> Result<Vec<Socket>> {
             state: Some(state.to_owned()),
             pid,
             process,
+            free: false,
         });
     }
 
@@ -117,6 +118,7 @@ pub fn sockets() -> Result<Vec<Socket>> {
             state: Some(state.to_owned()),
             pid,
             process,
+            free: false,
         });
     }
 
@@ -135,6 +137,7 @@ pub fn sockets() -> Result<Vec<Socket>> {
             state: None,
             pid,
             process,
+            free: false,
         });
     }
 
@@ -153,6 +156,7 @@ pub fn sockets() -> Result<Vec<Socket>> {
             state: None,
             pid,
             process,
+            free: false,
         });
     }
     Ok(out)

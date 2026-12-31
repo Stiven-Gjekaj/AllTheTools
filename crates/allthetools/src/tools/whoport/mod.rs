@@ -96,7 +96,7 @@ pub fn run(args: Args) -> Result<i32> {
         print(&sockets, args.all);
     }
 
-    let hidden = sockets.iter().filter(|s| s.pid.is_none()).count();
+    let hidden = parse::hidden(&sockets);
     if hidden > 0 && !args.json {
         eprintln!(
             "att whoport: {hidden} sockets belong to processes of another user. \
