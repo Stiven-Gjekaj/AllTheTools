@@ -827,6 +827,9 @@ pub fn mac_whole(id: &str) -> String {
 
 /// Make the list of drives of macOS from the list, the information of each
 /// whole disk, and the information of the volume `/`.
+///
+/// A disk with no information went away, and the list leaves it out. A disk
+/// of the system stays in the list in each case.
 pub fn mac(list: &[MacWhole], infos: &HashMap<String, MacInfo>, root: &MacInfo) -> Vec<Disk> {
     // The disk of `/`, and each disk that holds its APFS container.
     let mut system: HashSet<String> = HashSet::new();
@@ -877,6 +880,7 @@ pub fn mac(list: &[MacWhole], infos: &HashMap<String, MacInfo>, root: &MacInfo) 
     };
 
     list.iter()
+        .filter(|whole| infos.contains_key(&whole.id) || system.contains(&whole.id))
         .map(|whole| {
             let info = infos.get(&whole.id).cloned().unwrap_or_default();
             let bus = info.bus.clone().map(|b| match b.as_str() {
@@ -1623,6 +1627,18 @@ Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
         assert_eq!(disks[1].partitions[0].mount.as_deref(), Some("/"));
         assert!(!disks[3].system);
         assert!(disks.iter().all(|d| !d.root_unknown));
+
+        let mut fewer = infos.clone();
+        fewer.remove("disk0");
+        fewer.remove("disk4");
+        let disks = mac(&list, &fewer, &root);
+        let ids: Vec<&str> = disks.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["disk0", "disk3", "disk1"],
+            "a disk that went away is left out, and a disk of the system is not"
+        );
+        assert!(disks.iter().all(|d| d.system && !d.root_unknown));
 
         let disks = mac(&list, &infos, &MacInfo::default());
         assert!(
