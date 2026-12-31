@@ -29,10 +29,10 @@ Every item has to be true, and not only probably true.
        git push origin v0.1.0
 
 4. The [release workflow](../.github/workflows/release.yml) builds six
-   binaries, makes a `.deb` and a `.rpm` for each Linux architecture, hashes
-   each file, attests each one, and opens a **draft** release. It refuses a
-   tag that disagrees with the version in `Cargo.toml`, because that binary
-   would name a release that it does not belong to.
+   binaries, starts each one, makes a `.deb` and a `.rpm` for each Linux
+   architecture, hashes each file, attests each one, and opens a **draft**
+   release. It refuses a tag that disagrees with the version in `Cargo.toml`,
+   because that binary would name a release that it does not belong to.
 5. Open the draft. Read the list of assets: six binaries, two `.deb`, two
    `.rpm` and `SHA256SUMS`. Publish it.
 6. Get the checksums of the release:
@@ -95,10 +95,10 @@ distribution holds them yet.
 
     gh workflow run release.yml
 
-A run started by hand builds all six binaries, makes the four packages and
-hashes them, and it publishes nothing. It makes no attestation either, because
-on a public repository an attestation goes into the public Sigstore log. The
-files wait in the run as an artifact named `dist`:
+A run started by hand builds all six binaries, starts each one, makes the four
+packages and hashes them, and it publishes nothing. It makes no attestation
+either, because on a public repository an attestation goes into the public
+Sigstore log. The files wait in the run as an artifact named `dist`:
 
     gh run download <run-id> --name dist
 
