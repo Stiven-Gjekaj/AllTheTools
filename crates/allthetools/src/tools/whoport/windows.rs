@@ -178,14 +178,9 @@ fn names() -> HashMap<u32, String> {
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut more = Process32FirstW(snapshot, &mut entry) != 0;
         while more {
-            let end = entry
-                .szExeFile
-                .iter()
-                .position(|c| *c == 0)
-                .unwrap_or(entry.szExeFile.len());
             map.insert(
                 entry.th32ProcessID,
-                String::from_utf16_lossy(&entry.szExeFile[..end]),
+                crate::text::from_utf16(&entry.szExeFile),
             );
             more = Process32NextW(snapshot, &mut entry) != 0;
         }

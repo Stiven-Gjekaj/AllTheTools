@@ -36,6 +36,17 @@ pub fn filled(value: Option<&str>) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
+/// Text for a call of Windows: UTF-16 with a null at the end.
+pub fn utf16(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Text from a buffer of Windows, up to the first null.
+pub fn from_utf16(units: &[u16]) -> String {
+    let end = units.iter().position(|u| *u == 0).unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..end])
+}
+
 /// The bytes as pairs of hex digits in small letters, with `between` between
 /// the pairs.
 pub fn hex(bytes: &[u8], between: &str) -> String {
@@ -107,6 +118,12 @@ mod tests {
         assert_eq!(clean("a\nb\rc\td"), "a?b?c?d");
         // The control characters above ASCII, and a turn of the direction.
         assert_eq!(clean("\u{9b}2J\u{202e}x"), "?2J?x");
+    }
+
+    #[test]
+    fn from_utf16_stops_at_the_first_null() {
+        assert_eq!(from_utf16(&[104, 105, 0, 120]), "hi");
+        assert_eq!(from_utf16(&[104, 105]), "hi");
     }
 
     #[test]

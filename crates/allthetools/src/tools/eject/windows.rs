@@ -29,6 +29,7 @@ use windows_sys::Win32::System::Ioctl::{
 };
 
 use super::parse::{self, Plan};
+use crate::text::{from_utf16, utf16};
 
 struct Handle(HANDLE);
 
@@ -42,12 +43,8 @@ impl Drop for Handle {
     }
 }
 
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 fn open(path: &str, access: u32) -> Option<Handle> {
-    let path = wide(path);
+    let path = utf16(path);
     // SAFETY: the path ends with a null. The handle is checked.
     #[allow(unsafe_code)]
     let handle = unsafe {
@@ -121,8 +118,7 @@ pub fn eject(plan: &Plan) -> Result<()> {
         let result =
             CM_Request_Device_EjectW(target, &mut veto, name.as_mut_ptr(), name.len() as u32, 0);
         if result != CR_SUCCESS || veto != 0 {
-            let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
-            let who = String::from_utf16_lossy(&name[..end]);
+            let who = from_utf16(&name);
             bail!(
                 "Windows refused to eject the drive (veto {veto}, {who}). Close each program that uses it, and try again"
             );

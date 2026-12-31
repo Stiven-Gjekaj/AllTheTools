@@ -8,11 +8,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use super::parse::Volume;
-
-fn wide_text(buffer: &[u16]) -> String {
-    let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
-    String::from_utf16_lossy(&buffer[..end])
-}
+use crate::text::from_utf16;
 
 pub fn volumes() -> Result<Vec<Volume>> {
     let mut list = vec![0u16; 512];
@@ -47,14 +43,14 @@ pub fn volumes() -> Result<Vec<Volume>> {
         if !ready {
             continue;
         }
-        let label = wide_text(&label);
+        let label = from_utf16(&label);
         out.push(Volume {
             source: if label.is_empty() {
                 mount.trim_end_matches('\\').to_owned()
             } else {
                 label
             },
-            fstype: wide_text(&fstype),
+            fstype: from_utf16(&fstype),
             mount,
             size: total,
             used: total.saturating_sub(free),

@@ -61,9 +61,8 @@ pub fn monitors() -> Result<Vec<Monitor>> {
             for monitor in physical {
                 // The struct is packed, so the name is copied out first.
                 let text = monitor.szPhysicalMonitorDescription;
-                let end = text.iter().position(|c| *c == 0).unwrap_or(text.len());
                 out.push(Monitor {
-                    name: String::from_utf16_lossy(&text[..end]),
+                    name: crate::text::from_utf16(&text),
                     handle: monitor,
                 });
             }

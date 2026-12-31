@@ -36,16 +36,13 @@ use windows_sys::Win32::System::Ioctl::{
 use super::blocks::Blocks;
 use super::file::{read_exact_at, write_all_at};
 use crate::disks::Disk;
+use crate::text::{from_utf16, utf16};
 
 const DISK_ATTRIBUTE_OFFLINE: u64 = 0x1;
 const DISK_ATTRIBUTE_READ_ONLY: u64 = 0x2;
 
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 fn create(path: &str, access: u32, flags: u32) -> io::Result<File> {
-    let path = wide(path);
+    let path = utf16(path);
     // SAFETY: the path ends with a null. The handle is checked, and File
     // owns it after this.
     #[allow(unsafe_code)]
@@ -113,8 +110,7 @@ fn volumes_on(number: u32) -> Vec<String> {
             return out;
         }
         loop {
-            let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
-            let path = String::from_utf16_lossy(&name[..end]);
+            let path = from_utf16(&name);
             let path = path.trim_end_matches('\\').to_owned();
             if let Ok(volume) = create(&path, 0, 0)
                 && let Some(bytes) = control(

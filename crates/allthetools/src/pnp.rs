@@ -86,10 +86,7 @@ pub fn list(enumerator: &str) -> anyhow::Result<Vec<Row>> {
             .collect()
     }
 
-    let wide: Vec<u16> = enumerator
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let wide = crate::text::utf16(enumerator);
     let mut rows = Vec::new();
     // SAFETY: each call gets the set that SetupDiGetClassDevsW gave, a
     // record whose size field is set, and buffers with the room that their

@@ -146,18 +146,11 @@ pub fn holders(target: &Path) -> Result<Vec<Holder>> {
 
     Ok(infos
         .iter()
-        .map(|info| {
-            let end = info
-                .strAppName
-                .iter()
-                .position(|c| *c == 0)
-                .unwrap_or(info.strAppName.len());
-            Holder {
-                pid: info.Process.dwProcessId,
-                process: String::from_utf16_lossy(&info.strAppName[..end]),
-                how: parse::windows_how(info.ApplicationType).to_owned(),
-                path: None,
-            }
+        .map(|info| Holder {
+            pid: info.Process.dwProcessId,
+            process: crate::text::from_utf16(&info.strAppName),
+            how: parse::windows_how(info.ApplicationType).to_owned(),
+            path: None,
         })
         .collect())
 }

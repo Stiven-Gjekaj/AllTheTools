@@ -11,7 +11,7 @@ use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::System::Registry::{KEY_READ, RegCloseKey, RegQueryValueExW};
 
 pub fn read() -> Result<Vec<(Option<String>, Vec<u8>)>> {
-    let name: Vec<u16> = "EDID\0".encode_utf16().collect();
+    let name = crate::text::utf16("EDID");
     let mut out = Vec::new();
     // SAFETY: each call gets the set that SetupDiGetClassDevsW gave, and a
     // record whose size field is set. The set and each key are closed after

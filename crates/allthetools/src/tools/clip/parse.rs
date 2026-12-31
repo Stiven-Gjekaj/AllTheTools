@@ -75,18 +75,13 @@ pub fn utf16(text: &str) -> Result<Vec<u16>> {
     if text.contains('\0') {
         bail!("the text holds a NUL character, and the clipboard of Windows cannot keep it");
     }
-    Ok(text.encode_utf16().chain(std::iter::once(0)).collect())
-}
-
-/// Text from the clipboard of Windows, up to the first null.
-pub fn from_utf16(units: &[u16]) -> String {
-    let end = units.iter().position(|u| *u == 0).unwrap_or(units.len());
-    String::from_utf16_lossy(&units[..end])
+    Ok(crate::text::utf16(text))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::from_utf16;
 
     fn only(names: &'static [&'static str]) -> impl Fn(&str) -> bool {
         move |name| names.contains(&name)
@@ -139,11 +134,5 @@ mod tests {
     fn utf16_refuses_a_text_that_would_lose_its_end() {
         let error = utf16("one\0two").unwrap_err();
         assert!(error.to_string().contains("NUL"), "{error}");
-    }
-
-    #[test]
-    fn from_utf16_stops_at_the_first_null() {
-        assert_eq!(from_utf16(&[104, 105, 0, 120]), "hi");
-        assert_eq!(from_utf16(&[104, 105]), "hi");
     }
 }

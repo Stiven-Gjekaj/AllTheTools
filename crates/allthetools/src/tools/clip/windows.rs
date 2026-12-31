@@ -92,7 +92,7 @@ pub fn paste() -> Result<String> {
             bail!("Windows did not give the text of the clipboard");
         }
         let units = std::slice::from_raw_parts(source, GlobalSize(memory) / 2);
-        let text = parse::from_utf16(units);
+        let text = crate::text::from_utf16(units);
         GlobalUnlock(memory);
         Ok(text)
     }

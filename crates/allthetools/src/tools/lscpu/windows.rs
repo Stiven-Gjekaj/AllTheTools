@@ -11,12 +11,9 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 
 use super::parse::{self, Cpu};
+use crate::text::{filled, from_utf16, utf16};
 
 const KEY: &str = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0";
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 fn registry_text(value: &str) -> Option<String> {
     let mut buffer = vec![0u16; 256];
@@ -27,8 +24,8 @@ fn registry_text(value: &str) -> Option<String> {
     let status = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
-            wide(KEY).as_ptr(),
-            wide(value).as_ptr(),
+            utf16(KEY).as_ptr(),
+            utf16(value).as_ptr(),
             RRF_RT_REG_SZ,
             std::ptr::null_mut(),
             buffer.as_mut_ptr().cast(),
@@ -38,9 +35,7 @@ fn registry_text(value: &str) -> Option<String> {
     if status != 0 {
         return None;
     }
-    let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
-    let text = String::from_utf16_lossy(&buffer[..end]).trim().to_owned();
-    (!text.is_empty()).then_some(text)
+    filled(Some(&from_utf16(&buffer)))
 }
 
 fn registry_number(value: &str) -> Option<u32> {
@@ -52,8 +47,8 @@ fn registry_number(value: &str) -> Option<u32> {
     let status = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
-            wide(KEY).as_ptr(),
-            wide(value).as_ptr(),
+            utf16(KEY).as_ptr(),
+            utf16(value).as_ptr(),
             RRF_RT_REG_DWORD,
             std::ptr::null_mut(),
             (&raw mut number).cast(),
