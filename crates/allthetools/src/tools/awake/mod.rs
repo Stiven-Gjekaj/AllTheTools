@@ -35,8 +35,8 @@ pub struct Args {
     #[arg(short, long)]
     pub display: bool,
 
-    /// Keep the system awake for this time: seconds, or a number with s, m,
-    /// h or d.
+    /// Keep the system awake for this time: seconds, or a number with ms, s,
+    /// m, h or d.
     #[arg(short, long, value_name = "TIME")]
     pub time: Option<String>,
 

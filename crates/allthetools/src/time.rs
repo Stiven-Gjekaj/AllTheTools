@@ -6,22 +6,29 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 
-/// Read a time such as `10`, `1.5s`, `2m`, `1h` or `1d`.
+/// Read a time such as `10`, `500ms`, `1.5s`, `2m`, `1h` or `1d`.
 ///
 /// A number with no unit is seconds, as in GNU `timeout`. Zero is a time,
 /// and the tool that reads it says what zero means.
 pub fn duration(text: &str) -> Result<Duration> {
     let text = text.trim();
-    let (number, scale) = match text.char_indices().last() {
-        Some((i, 's')) => (&text[..i], 1.0),
-        Some((i, 'm')) => (&text[..i], 60.0),
-        Some((i, 'h')) => (&text[..i], 3600.0),
-        Some((i, 'd')) => (&text[..i], 86400.0),
-        _ => (text, 1.0),
-    };
+    // ms comes before s, because it ends with the same letter.
+    const UNITS: [(&str, f64); 5] = [
+        ("ms", 0.001),
+        ("s", 1.0),
+        ("m", 60.0),
+        ("h", 3600.0),
+        ("d", 86400.0),
+    ];
+    let (number, scale) = UNITS
+        .iter()
+        .find_map(|(unit, scale)| Some((text.strip_suffix(unit)?, *scale)))
+        .unwrap_or((text, 1.0));
     let value: f64 = match number.parse() {
         Ok(v) => v,
-        Err(_) => bail!("`{text}` is not a time. Give a number of seconds, or add s, m, h or d"),
+        Err(_) => {
+            bail!("`{text}` is not a time. Give a number of seconds, or add ms, s, m, h or d")
+        }
     };
     if !value.is_finite() || value < 0.0 {
         bail!("`{text}` is not a time. Give a number that is zero or more");
@@ -44,6 +51,7 @@ mod tests {
 
     #[test]
     fn each_unit_scales_the_number() {
+        assert_eq!(duration("500ms").unwrap(), Duration::from_millis(500));
         assert_eq!(duration("1.5s").unwrap(), Duration::from_millis(1500));
         assert_eq!(duration("2m").unwrap(), Duration::from_secs(120));
         assert_eq!(duration("1h").unwrap(), Duration::from_secs(3600));

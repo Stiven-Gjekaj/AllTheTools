@@ -39,7 +39,8 @@ pub struct Args {
     #[arg(long)]
     pub foreground: bool,
 
-    /// The time limit: a number of seconds, or a number with s, m, h or d.
+    /// The time limit: a number of seconds, or a number with ms, s, m, h
+    /// or d.
     /// Zero turns the limit off.
     pub duration: String,
 
