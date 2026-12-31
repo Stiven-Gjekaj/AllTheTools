@@ -6,6 +6,7 @@
 //! DDC/CI messages of MCCS on each host, to an external monitor.
 
 use anyhow::{Result, bail};
+use serde::Serialize;
 
 pub mod parse;
 
@@ -33,7 +34,11 @@ pub struct Args {
 #[derive(Debug, clap::Subcommand)]
 pub enum Action {
     /// List the monitors that att ddc can reach.
-    List,
+    List {
+        /// Print JSON for a script, and not text for a person.
+        #[arg(long)]
+        json: bool,
+    },
     /// Read a feature: brightness, contrast, volume, input, or a VCP code
     /// such as 0x10.
     Get {
@@ -41,6 +46,9 @@ pub enum Action {
         /// The monitor, by its number in `att ddc list`.
         #[arg(short, long, default_value_t = 1)]
         monitor: usize,
+        /// Print JSON for a script, and not text for a person.
+        #[arg(long)]
+        json: bool,
     },
     /// Set a feature to a value, or change it by +N or -N. The input takes
     /// a name too: dp, dp2, hdmi, hdmi2, usbc, dvi or vga.
@@ -54,9 +62,39 @@ pub enum Action {
     },
 }
 
+/// One monitor of the list.
+#[derive(Debug, Default, Serialize)]
+pub(crate) struct Listed {
+    /// The number that `--monitor` takes.
+    pub(crate) monitor: usize,
+    pub(crate) name: String,
+}
+
+/// The value of one feature of one monitor.
+#[derive(Debug, Default, Serialize)]
+pub(crate) struct Value {
+    pub(crate) monitor: usize,
+    pub(crate) feature: String,
+    pub(crate) code: u8,
+    pub(crate) current: u16,
+    pub(crate) max: u16,
+}
+
 pub fn run(args: Args) -> Result<i32> {
     let monitors = host::monitors()?;
-    if let Action::List = args.action {
+    if let Action::List { json } = args.action {
+        if json {
+            let list: Vec<Listed> = monitors
+                .iter()
+                .enumerate()
+                .map(|(i, monitor)| Listed {
+                    monitor: i + 1,
+                    name: monitor.name.clone(),
+                })
+                .collect();
+            println!("{}", serde_json::to_string(&list)?);
+            return Ok(0);
+        }
         if monitors.is_empty() {
             println!("No external monitor answers on this computer.");
         }
@@ -75,10 +113,25 @@ pub fn run(args: Args) -> Result<i32> {
         }
     };
     match args.action {
-        Action::List => unreachable!("handled above"),
-        Action::Get { feature, monitor } => {
+        Action::List { .. } => unreachable!("handled above"),
+        Action::Get {
+            feature,
+            monitor,
+            json,
+        } => {
             let code = parse::feature(&feature)?;
             let reply = host::get(pick(monitor)?, code)?;
+            if json {
+                let value = Value {
+                    monitor,
+                    feature: parse::feature_name(code),
+                    code,
+                    current: reply.current,
+                    max: reply.max,
+                };
+                println!("{}", serde_json::to_string(&value)?);
+                return Ok(0);
+            }
             println!(
                 "{}: {} of {}",
                 parse::feature_name(code),
@@ -129,5 +182,17 @@ mod tests {
             panic!("not set");
         };
         assert_eq!((value.as_str(), monitor), ("-10", 2));
+    }
+
+    #[test]
+    fn list_and_get_take_json() {
+        assert!(matches!(
+            action(&["list", "--json"]),
+            Action::List { json: true }
+        ));
+        assert!(matches!(
+            action(&["get", "0x10", "--json"]),
+            Action::Get { json: true, .. }
+        ));
     }
 }

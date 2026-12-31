@@ -411,6 +411,7 @@ rm -rf "$probe_dir"
 # ddc lists the monitors that answer. A runner has none, and the tool says
 # so.
 step ddc list
+step ddc list --json
 
 # hexdump writes the dump of a file, and the reverse gives the same bytes.
 hex_dir="$(mktemp -d)"

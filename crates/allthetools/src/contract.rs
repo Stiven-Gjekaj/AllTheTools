@@ -79,6 +79,12 @@ fn battery() {
 }
 
 #[test]
+fn ddc() {
+    holds::<tools::ddc::Listed>(&["monitor", "name"]);
+    holds::<tools::ddc::Value>(&["monitor", "feature", "code", "current", "max"]);
+}
+
+#[test]
 fn df() {
     holds::<tools::df::parse::Volume>(&["source", "fstype", "mount", "size", "used", "available"]);
 }
