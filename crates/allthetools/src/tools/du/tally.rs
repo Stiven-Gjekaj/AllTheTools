@@ -66,6 +66,15 @@ impl Tally {
         }
         out
     }
+
+    /// The count of the entries that `largest` leaves out.
+    pub fn hidden(&self, top: usize) -> usize {
+        if top == 0 {
+            0
+        } else {
+            self.sums.len().saturating_sub(top)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -116,6 +125,16 @@ mod tests {
         let paths: Vec<String> = t.largest(0).into_iter().map(|e| e.path).collect();
         assert_eq!(paths, ["src", "src/deep", "src/main.rs", "README.md"]);
         assert!(t.largest(0)[1].folder, "a name above a file is a folder");
+    }
+
+    #[test]
+    fn the_entries_that_top_leaves_out_are_counted() {
+        let t = sample(2);
+        assert_eq!(t.hidden(1), 3);
+        assert_eq!(t.hidden(4), 0);
+        assert_eq!(t.hidden(9), 0);
+        assert_eq!(t.hidden(0), 0, "zero lists each entry");
+        assert_eq!(sample(0).hidden(1), 0);
     }
 
     #[test]
