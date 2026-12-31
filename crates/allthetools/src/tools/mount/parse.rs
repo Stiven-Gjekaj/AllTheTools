@@ -122,6 +122,17 @@ pub fn udisks_mount(text: &str) -> Option<String> {
     Some(point.trim().trim_end_matches('.').to_owned())
 }
 
+/// What to say to a person when an image is attached and no volume of it is
+/// mounted.
+pub fn nothing_mounted(attached: &[Attached]) -> Option<String> {
+    let device = &attached.first()?.device;
+    attached.iter().all(|a| a.mount.is_none()).then(|| {
+        format!(
+            "no volume was mounted. The image stays attached as {device}, and `att mount --detach {device}` detaches it"
+        )
+    })
+}
+
 /// Check that a Linux drive is a loop device that may go, and give its
 /// mounts in the order to unmount them.
 pub fn detachable(disk: &Disk) -> Result<Vec<Mounted>> {
@@ -292,6 +303,22 @@ mod tests {
             udisks_mount("Mounted /dev/loop3 at /media/me/Ubuntu 24.04 LTS amd64\n").as_deref(),
             Some("/media/me/Ubuntu 24.04 LTS amd64")
         );
+    }
+
+    #[test]
+    fn an_image_with_no_mounted_volume_gets_a_note() {
+        let one = |device: &str, mount: Option<&str>| Attached {
+            device: device.to_owned(),
+            mount: mount.map(str::to_owned),
+            filesystem: None,
+        };
+        let text = nothing_mounted(&[one("/dev/loop3", None), one("/dev/loop3p1", None)]);
+        assert!(text.unwrap().contains("--detach /dev/loop3`"));
+        assert_eq!(
+            nothing_mounted(&[one("/dev/loop3", None), one("/dev/loop3p1", Some("/mnt/a"))]),
+            None
+        );
+        assert_eq!(nothing_mounted(&[]), None);
     }
 
     #[test]

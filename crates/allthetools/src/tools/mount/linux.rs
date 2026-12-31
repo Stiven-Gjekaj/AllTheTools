@@ -28,6 +28,25 @@ fn volumes(device: &str) -> Result<Vec<disks::Partition>> {
     Ok(disk.partitions.clone())
 }
 
+/// The first mount point of a device now. A desktop can mount a volume
+/// before att does.
+fn mount_of(device: &str) -> Option<String> {
+    let list = disks::list().ok()?;
+    list.iter()
+        .flat_map(disks::Disk::mounted)
+        .find(|m| m.device == device)
+        .map(|m| m.point)
+}
+
+/// Say on the error stream when the image has no mounted volume. An image
+/// with no volume can be what the person wants, so it is no error.
+fn note(attached: Vec<Attached>) -> Vec<Attached> {
+    if let Some(text) = parse::nothing_mounted(&attached) {
+        eprintln!("att mount: {text}");
+    }
+    attached
+}
+
 pub fn attach(image: &Path, kind: Kind, read_only: bool) -> Result<Vec<Attached>> {
     if matches!(kind, Kind::Dmg | Kind::Vhd | Kind::Vhdx) {
         bail!(
@@ -43,11 +62,14 @@ pub fn attach(image: &Path, kind: Kind, read_only: bool) -> Result<Vec<Attached>
         }
         let text = host::text("udisksctl", &args, None)?;
         let device = parse::udisks_loop(&text).context("udisksctl named no loop device")?;
-        let mount = |part: &str| {
-            host::text("udisksctl", &["mount", "--block-device", part], None)
-                .ok()
-                .and_then(|t| parse::udisks_mount(&t))
-        };
+        let mount =
+            |part: &str| match host::text("udisksctl", &["mount", "--block-device", part], None) {
+                Ok(text) => parse::udisks_mount(&text),
+                Err(error) => mount_of(part).or_else(|| {
+                    eprintln!("att mount: could not mount {part}: {error:#}");
+                    None
+                }),
+            };
         let parts = volumes(&device)?;
         // A disc image has its file system on the loop device itself, so the
         // device is the one line, with its mount point.
@@ -57,7 +79,7 @@ pub fn attach(image: &Path, kind: Kind, read_only: bool) -> Result<Vec<Attached>
                 device,
                 filesystem: None,
             });
-            return Ok(out);
+            return Ok(note(out));
         }
         out.push(Attached {
             device,
@@ -70,7 +92,7 @@ pub fn attach(image: &Path, kind: Kind, read_only: bool) -> Result<Vec<Attached>
                 filesystem: part.filesystem,
             });
         }
-        return Ok(out);
+        return Ok(note(out));
     }
 
     if !is_root() {
@@ -100,17 +122,21 @@ pub fn attach(image: &Path, kind: Kind, read_only: bool) -> Result<Vec<Attached>
         if read_only {
             args.splice(0..0, ["-o", "ro"]);
         }
-        let mounted = host::output("mount", &args, None).is_ok();
-        if !mounted {
-            let _ = std::fs::remove_dir(&point);
-        }
+        let mounted = match host::output("mount", &args, None) {
+            Ok(_) => true,
+            Err(error) => {
+                eprintln!("att mount: could not mount {part}: {error:#}");
+                let _ = std::fs::remove_dir(&point);
+                false
+            }
+        };
         out.push(Attached {
             device: part.clone(),
             mount: mounted.then_some(point),
             filesystem: None,
         });
     }
-    Ok(out)
+    Ok(note(out))
 }
 
 /// The image file of a loop device. A device with no image has none.
