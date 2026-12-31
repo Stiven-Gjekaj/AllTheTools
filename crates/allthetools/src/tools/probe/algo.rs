@@ -825,6 +825,18 @@ mod tests {
     }
 
     #[test]
+    fn a_block_that_fails_one_time_gets_its_data_in_the_second_pass() {
+        // Each of the 256 blocks is a sample, so the write after the markers
+        // is the first copy. The drive says that it wrote it, but it did not.
+        let mut drive = Faulty::new(MIB);
+        drive.on_write = Box::new(|n, _| if n == 256 { Act::Pretend } else { Act::Obey });
+        let before = drive.inner.data.clone();
+        let outcome = probe(&mut drive, 1, &|| false, &mut |_| {}).unwrap();
+        assert_eq!(changed(&before, &drive), [0u64; 0]);
+        assert_eq!(outcome.not_restored, 0);
+    }
+
+    #[test]
     fn a_bad_sector_costs_only_its_own_sector() {
         let mut drive = Faulty::new(8 * MIB);
         drive.on_write = Box::new(|n, at| {
