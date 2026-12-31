@@ -136,7 +136,8 @@ fn collect(
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -177,7 +178,7 @@ mod tests {
         std::fs::create_dir_all(&locked).unwrap();
         std::fs::write(folder.0.join("tree/a"), "").unwrap();
         std::fs::write(folder.0.join("tree/z"), "").unwrap();
-        std::fs::set_permissions(&locked, PermissionsExt::from_mode(0)).unwrap();
+        std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o000)).unwrap();
         // The user root reads each folder, so there is nothing to test.
         let root = std::fs::read_dir(&locked).is_ok();
         let (paths, errors) = walk(&folder.0.join("tree"), &folder.0);
