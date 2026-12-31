@@ -1,5 +1,5 @@
 //! The host file of `att awake` on Linux: a lock of logind, which
-//! systemd-inhibit holds while a child of it sleeps.
+//! systemd-inhibit holds while a child of it reads a pipe from att.
 
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -8,7 +8,8 @@ use anyhow::{Context, Result, bail};
 
 use super::parse;
 
-/// The systemd-inhibit process. The lock ends when the process ends.
+/// The systemd-inhibit process, with the pipe that it reads. The lock ends
+/// when the process ends, and the process ends when the pipe closes.
 pub struct Guard(Child);
 
 impl Drop for Guard {
@@ -21,8 +22,7 @@ impl Drop for Guard {
 pub fn hold(_display: bool) -> Result<Guard> {
     let child = Command::new("systemd-inhibit")
         .args(parse::inhibit_args())
-        .args(["sleep", "infinity"])
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn();
