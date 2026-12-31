@@ -45,6 +45,10 @@ pub struct Disk {
     /// one, also when `system` is false.
     #[serde(skip)]
     pub root_unknown: bool,
+    /// For an APFS container: the partitions that hold it. The container is
+    /// a part of another drive, and not a drive.
+    #[serde(skip)]
+    pub stores: Vec<String>,
 }
 
 /// One mount of a device.
@@ -99,7 +103,8 @@ fn text(value: Option<&str>) -> Option<String> {
 ///
 /// A mount point that is the same to the letter comes before one that
 /// differs in the case only. When more than one drive has the mount point,
-/// none is chosen, because a tool can erase the drive.
+/// none is chosen, because a tool can erase the drive. A volume of an APFS
+/// container gives the drive that the container is on.
 pub fn select<'a>(disks: &'a [Disk], name: &str) -> Result<&'a Disk> {
     let name = name.trim();
     let bare = name
@@ -114,10 +119,15 @@ pub fn select<'a>(disks: &'a [Disk], name: &str) -> Result<&'a Disk> {
             let m = m.point.trim_end_matches(['/', '\\']);
             !m.is_empty() && same(m)
         };
-        disks
-            .iter()
-            .filter(|disk| disk.mounted().iter().any(at))
-            .collect()
+        let mut found: Vec<&Disk> = Vec::new();
+        for disk in disks.iter().filter(|d| d.mounted().iter().any(at)) {
+            for drive in under(disks, disk) {
+                if !found.iter().any(|f| f.id == drive.id) {
+                    found.push(drive);
+                }
+            }
+        }
+        found
     };
     let matches = |disk: &Disk| {
         disk.id.eq_ignore_ascii_case(bare)
@@ -146,6 +156,21 @@ pub fn select<'a>(disks: &'a [Disk], name: &str) -> Result<&'a Disk> {
                 ids.join(", ")
             )
         }
+    }
+}
+
+/// The drives that hold an APFS container, or the disk itself when it is not
+/// a container. A container on a drive that is not in the list gives the
+/// container, and the tools that write refuse it.
+fn under<'a>(disks: &'a [Disk], disk: &'a Disk) -> Vec<&'a Disk> {
+    let drives: Vec<&Disk> = disks
+        .iter()
+        .filter(|d| d.partitions.iter().any(|p| disk.stores.contains(&p.id)))
+        .collect();
+    if drives.is_empty() {
+        vec![disk]
+    } else {
+        drives
     }
 }
 
@@ -601,6 +626,7 @@ pub fn linux(blocks: &[SysBlock], host: &LinuxHost<'_>) -> Vec<Disk> {
             partitions,
             mounts: mounted,
             root_unknown: !root_known,
+            ..Disk::default()
         });
     }
     out.sort_by(|a, b| natural_cmp(&a.id, &b.id));
@@ -799,6 +825,27 @@ pub fn mac(list: &[MacWhole], infos: &HashMap<String, MacInfo>, root: &MacInfo) 
         .iter()
         .any(|w| w.stores.is_empty() && system.contains(&w.id));
 
+    // The mounts of a drive are those of its partitions, and those of each
+    // container on it.
+    let mounts = |whole: &MacWhole| -> Vec<Mounted> {
+        let on = |w: &&MacWhole| {
+            w.id == whole.id
+                || w.stores
+                    .iter()
+                    .any(|s| whole.partitions.iter().any(|p| p.id == *s))
+        };
+        list.iter()
+            .filter(on)
+            .flat_map(|w| &w.partitions)
+            .filter_map(|p| {
+                Some(Mounted {
+                    device: p.path.clone(),
+                    point: p.mount.clone()?,
+                })
+            })
+            .collect()
+    };
+
     list.iter()
         .map(|whole| {
             let info = infos.get(&whole.id).cloned().unwrap_or_default();
@@ -822,6 +869,8 @@ pub fn mac(list: &[MacWhole], infos: &HashMap<String, MacInfo>, root: &MacInfo) 
                 partitions: whole.partitions.clone(),
                 id: whole.id.clone(),
                 root_unknown: !root_known,
+                stores: whole.stores.clone(),
+                mounts: mounts(whole),
                 ..Disk::default()
             }
         })
@@ -1544,6 +1593,39 @@ Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
             disks.iter().all(|d| d.root_unknown),
             "a root with no disk makes each disk unsure"
         );
+    }
+
+    #[test]
+    fn a_volume_of_an_apfs_container_gives_the_drive_under_it() {
+        let whole = |id: &str, part: &str, mount: Option<&str>, stores: &[&str]| MacWhole {
+            id: id.to_owned(),
+            size: 64_000_000_000,
+            partitions: vec![Partition {
+                id: part.to_owned(),
+                path: format!("/dev/{part}"),
+                mount: mount.map(str::to_owned),
+                ..Partition::default()
+            }],
+            stores: stores.iter().map(|s| (*s).to_owned()).collect(),
+        };
+        let list = [
+            whole("disk0", "disk0s1", Some("/"), &[]),
+            whole("disk4", "disk4s2", None, &[]),
+            whole("disk5", "disk5s1", Some("/Volumes/STICK"), &["disk4s2"]),
+        ];
+        let infos = HashMap::from(["disk0", "disk4", "disk5"].map(|id| {
+            let one = info(id, "USB", id == "disk0", true, id == "disk5");
+            (id.to_owned(), one)
+        }));
+        let root = MacInfo {
+            parent: Some("disk0".to_owned()),
+            ..MacInfo::default()
+        };
+        let disks = mac(&list, &infos, &root);
+        assert_eq!(select(&disks, "/Volumes/STICK").unwrap().id, "disk4");
+        assert_eq!(select(&disks, "disk5").unwrap().stores, ["disk4s2"]);
+        assert_eq!(disks[1].mounted()[0].point, "/Volumes/STICK");
+        assert_eq!(disks[1].partitions[0].mount, None);
     }
 
     // Captured with `diskutil info -plist /` on the same MacBook, and cut

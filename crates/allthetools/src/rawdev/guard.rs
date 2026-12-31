@@ -32,6 +32,12 @@ pub fn check(target: &Target, force: bool) -> Result<()> {
             disk.id
         );
     }
+    if let Some(store) = disk.stores.first() {
+        bail!(
+            "{} is an APFS container on {store}, and not a drive. Give the drive that holds {store}",
+            disk.id
+        );
+    }
     if disk.read_only {
         bail!(
             "{} is read only. A lock switch or the host stops each write",
@@ -121,6 +127,16 @@ mod tests {
         disk.root_unknown = true;
         let error = check(&Target::Drive(disk), true).unwrap_err().to_string();
         assert!(error.contains("cannot tell which drive"), "{error}");
+    }
+
+    #[test]
+    fn an_apfs_container_is_refused_and_names_its_partition() {
+        let Target::Drive(mut disk) = drive(false, true) else {
+            unreachable!()
+        };
+        disk.stores = vec!["disk4s2".to_owned()];
+        let error = check(&Target::Drive(disk), true).unwrap_err().to_string();
+        assert!(error.contains("disk4s2"), "{error}");
     }
 
     #[test]
