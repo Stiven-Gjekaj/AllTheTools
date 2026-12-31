@@ -4,6 +4,9 @@
 //! - GNU: `<digest>  <name>`, with `*` before the name in binary mode.
 //! - BSD: `SHA256 (<name>) = <digest>`.
 //!
+//! A backslash before the line says that the name has escapes: `\\` for a
+//! backslash, `\n` for a line feed and `\r` for a carriage return.
+//!
 //! This module makes no system call, so its tests run on every host.
 
 use super::digest::Algorithm;
@@ -36,7 +39,50 @@ pub fn line(text: &str) -> Read {
     if text.trim().is_empty() || text.starts_with('#') {
         return Read::Nothing;
     }
-    checksum(text).map_or(Read::Unknown, Read::Line)
+    let line = match text.strip_prefix('\\') {
+        // Without the backslash at the start, a backslash in the name is a
+        // character as each other.
+        None => checksum(text),
+        Some(text) => checksum(text).and_then(|line| {
+            let name = unescape(&line.name)?;
+            Some(Line { name, ..line })
+        }),
+    };
+    line.map_or(Read::Unknown, Read::Line)
+}
+
+/// The name behind its escapes. It reads the name one time from left to
+/// right, so `\\n` is a backslash and the letter n. An escape of another
+/// kind gives None.
+fn unescape(name: &str) -> Option<String> {
+    let mut out = String::with_capacity(name.len());
+    let mut chars = name.chars();
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' => match chars.next()? {
+                '\\' => '\\',
+                'n' => '\n',
+                'r' => '\r',
+                _ => return None,
+            },
+            c => c,
+        });
+    }
+    Some(out)
+}
+
+/// The name for one line of output, and true when it has escapes. The line
+/// then starts with a backslash.
+///
+/// On Windows a backslash is between the folders of each path, so there it
+/// does not start the escapes.
+pub fn escape(name: &str, windows: bool) -> (String, bool) {
+    if name.contains('\n') || (name.contains('\\') && !windows) {
+        let name = name.replace('\\', "\\\\").replace('\n', "\\n");
+        (name, true)
+    } else {
+        (name.to_owned(), false)
+    }
 }
 
 fn checksum(text: &str) -> Option<Line> {
@@ -124,5 +170,41 @@ mod tests {
     #[test]
     fn a_byte_order_mark_does_not_hide_the_first_line() {
         assert_eq!(good(&format!("\u{feff}{DIGEST}  a")).name, "a");
+    }
+
+    #[test]
+    fn a_backslash_before_the_line_starts_the_escapes() {
+        let name = |text: String| good(&text).name;
+        assert_eq!(
+            name(format!(r"\{DIGEST}  back\\slash.txt")),
+            r"back\slash.txt"
+        );
+        assert_eq!(
+            name(format!(r"\{DIGEST}  two\nlines.txt")),
+            "two\nlines.txt"
+        );
+        assert_eq!(name(format!(r"\{DIGEST} *a\\nb\rc")), "a\\nb\rc");
+        assert_eq!(
+            name(format!(r"\SHA256 (back\\slash.txt) = {DIGEST}")),
+            r"back\slash.txt"
+        );
+        assert_eq!(
+            name(format!(r"{DIGEST}  back\nslash.txt")),
+            r"back\nslash.txt"
+        );
+        assert_eq!(line(&format!(r"\{DIGEST}  bad\escape")), Read::Unknown);
+        assert_eq!(line(&format!(r"\{DIGEST}  end\")), Read::Unknown);
+    }
+
+    #[test]
+    fn an_escaped_name_reads_back_the_same() {
+        for name in [r"back\slash", "two\nlines", "a\\nb", "plain name"] {
+            let (text, escaped) = escape(name, false);
+            assert!(!text.contains('\n'));
+            let start = if escaped { "\\" } else { "" };
+            assert_eq!(good(&format!("{start}{DIGEST}  {text}")).name, name);
+        }
+        assert_eq!(escape("plain", false), ("plain".to_owned(), false));
+        assert_eq!(escape(r"C:\a\b", true), (r"C:\a\b".to_owned(), false));
     }
 }

@@ -75,7 +75,10 @@ pub fn run(args: Args) -> Result<i32> {
     for name in &files {
         let result = open(name).and_then(|input| Ok(digest_of(input, args.algorithm)?));
         match result {
-            Ok(hex) => println!("{hex}  {name}"),
+            Ok(hex) => {
+                let (name, escaped) = check::escape(name, cfg!(windows));
+                println!("{}{hex}  {name}", if escaped { "\\" } else { "" });
+            }
             Err(e) => {
                 eprintln!("att: {e:#}");
                 failed = true;
@@ -111,11 +114,15 @@ fn check_lists(lists: &[String], args: &Args) -> Result<i32> {
             };
             found += 1;
             let path = base.join(&line.name);
+            // The name for the results. An escaped one stays on its line, so
+            // a name cannot look like the result of another file.
+            let (text, escaped) = check::escape(&line.name, cfg!(windows));
+            let name = format!("{}{text}", if escaped { "\\" } else { "" });
             let file = match File::open(&path) {
                 Ok(file) => file,
                 Err(e) if e.kind() == io::ErrorKind::NotFound && args.ignore_missing => continue,
                 Err(e) => {
-                    println!("{}: FAILED to open ({e})", line.name);
+                    println!("{name}: FAILED to open ({e})");
                     missing += 1;
                     continue;
                 }
@@ -123,10 +130,10 @@ fn check_lists(lists: &[String], args: &Args) -> Result<i32> {
             checked += 1;
             if digest_of(file, line.algorithm)? == line.digest {
                 if !args.quiet {
-                    println!("{}: OK", line.name);
+                    println!("{name}: OK");
                 }
             } else {
-                println!("{}: FAILED", line.name);
+                println!("{name}: FAILED");
                 bad += 1;
             }
         }
