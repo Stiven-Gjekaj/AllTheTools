@@ -316,9 +316,9 @@ One object.
 | `server` | string | The name of the server |
 | `address` | string | The address of the server |
 | `idle_latency_ms` | number or null | The latency with no load |
-| `download_mbps` | number | The speed of the download. Zero when the server refuses it |
+| `download_mbps` | number | The speed of the download. Zero when the server refuses each request |
 | `download_latency_ms` | number or null | The latency during the download |
-| `upload_mbps` | number | The speed of the upload. Zero when the server refuses it |
+| `upload_mbps` | number | The speed of the upload. Zero when the server refuses each request |
 | `upload_latency_ms` | number or null | The latency during the upload |
 | `responsiveness_rpm` | number or null | The round trips each minute under load |
 | `probes` | number | The count of latency probes |

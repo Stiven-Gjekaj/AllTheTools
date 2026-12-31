@@ -463,14 +463,15 @@ three hosts, with sudo on Linux and macOS.
 ### `att timeout`
 
 It takes the options and gives the exit codes of GNU `timeout`, with one
-difference: a fault in the options of `att timeout` gives 2, as in each other
-tool, and not 125. On Linux and macOS the command starts in a process group of
-its own, and the signal reaches each process that the command starts. When the
-command runs in a terminal, its group gets the terminal, as a shell gives it to
-a job. A signal that `att timeout` gets, such as SIGTERM, goes on to the
-command. On Windows the command goes into a job object, and the job ends each
-process in it, also when `att timeout` itself is ended. Windows has no signals,
-so `--signal` names only the exit code there.
+difference: an option that does not exist gives 2, as in each other tool, and
+not 125. A time or a signal that it cannot read gives 125. On Linux and macOS
+the command starts in a process group of its own, and the signal reaches each
+process that the command starts. When the command runs in a terminal, its group
+gets the terminal, as a shell gives it to a job. A signal that `att timeout`
+gets, such as SIGTERM, goes on to the command. On Windows the command goes into
+a job object, and the job ends each process in it, also when `att timeout`
+itself is ended. Windows has no signals, so `--signal` names only the exit code
+there.
 
 Tested: CI on the three hosts, with a check of exit code 124. Hardware: macOS,
 with each exit code and with a child process that must stop too.
@@ -593,7 +594,7 @@ It takes the options of `xxd`: `-c`, `-g`, `-b`, `-u`, `-s`, `-l`, `-p`,
 of a dump or of `-p` back into bytes. With an output file, `-r` changes the
 file at the offsets of the dump and does not cut it short, as `xxd -r` does. A
 line of a dump with an offset and no byte gives a warning. `-c` takes up to
-65,536 bytes.
+65,536 bytes for a dump, and any number with `-p` and `-i`.
 
 Tested: unit tests with the output of `xxd` 2025-08-24. CI turns a dump back
 into the same bytes on the three hosts. Hardware: macOS, against `xxd` for 15
@@ -607,10 +608,10 @@ form of GNU or of BSD, and finds the algorithm of each line from its length or
 its tag. The names in a list are relative to the folder of the list. Exit code
 2 says that a file did not match, also when another file or list could not be
 read. A line that is not a checksum gives a warning. A list can be in UTF-8 or
-in UTF-16, with or without a byte order mark. A name with a backslash or a line
-feed has the escapes of `sha256sum`, and a backslash before the line. On
-Windows only a line feed starts the escapes. The algorithms are in the code of the tool,
-and need no library.
+in UTF-16, with or without a byte order mark. A name with a backslash, a line
+feed or a carriage return has the escapes of `sha256sum`, and a backslash
+before the line. On Windows a backslash does not start the escapes. The
+algorithms are in the code of the tool, and need no library.
 
 Tested: unit tests with the vectors of RFC 1321 and FIPS 180-4. CI compares
 each algorithm with `hashlib` of Python, and checks a list, on the three

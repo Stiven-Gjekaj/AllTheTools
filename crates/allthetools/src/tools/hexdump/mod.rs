@@ -83,9 +83,11 @@ fn number(text: &str) -> Result<u64> {
     })
 }
 
-/// Refuse a line that does not fit in the memory.
-fn cols(value: usize) -> Result<usize> {
-    if value > 65_536 {
+/// Refuse a line of a dump that does not fit in the memory. A dump fills a
+/// short line with spaces. The digits of -p and the array of -i do not, so
+/// they take a line of any length.
+fn cols(value: usize, dump: bool) -> Result<usize> {
+    if dump && value > 65_536 {
         bail!("{value} bytes on one line are too many. The most is 65536");
     }
     Ok(value)
@@ -145,15 +147,19 @@ fn forward(args: &Args) -> Result<()> {
         Box::new(BufReader::new(file))
     };
     let options = Options {
-        cols: args.cols.map(cols).transpose()?.unwrap_or(if args.plain {
-            30
-        } else if args.bits {
-            6
-        } else if args.include {
-            12
-        } else {
-            16
-        }),
+        cols: args
+            .cols
+            .map(|n| cols(n, !args.plain && !args.include))
+            .transpose()?
+            .unwrap_or(if args.plain {
+                30
+            } else if args.bits {
+                6
+            } else if args.include {
+                12
+            } else {
+                16
+            }),
         group: args.group.unwrap_or(if args.bits { 1 } else { 2 }),
         bits: args.bits,
         upper: args.upper,
@@ -234,7 +240,9 @@ fn revert(args: &Args) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cols, number};
+    use super::{cols, number, run};
+    use crate::cli::{Cli, Command};
+    use clap::Parser;
 
     #[test]
     fn a_number_is_decimal_or_hex() {
@@ -247,8 +255,37 @@ mod tests {
 
     #[test]
     fn a_line_has_a_limit() {
-        assert!(cols(65_536).is_ok());
-        assert!(cols(65_537).is_err());
-        assert!(cols(usize::MAX).is_err());
+        assert!(cols(65_536, true).is_ok());
+        assert!(cols(65_537, true).is_err());
+        assert!(cols(usize::MAX, true).is_err());
+    }
+
+    /// Run att hexdump with these options on 70,000 bytes, and give the count
+    /// of its lines.
+    fn lines(test: &str, options: &[&str]) -> usize {
+        let folder =
+            std::env::temp_dir().join(format!("att-hexdump-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (input, output) = (folder.join("in"), folder.join("out"));
+        std::fs::write(&input, vec![0u8; 70_000]).unwrap();
+        let files = [input.to_str().unwrap(), output.to_str().unwrap()];
+        let words = ["att", "hexdump"].iter().chain(options).chain(&files);
+        let Command::Hexdump(args) = Cli::try_parse_from(words).unwrap().command else {
+            panic!("not hexdump");
+        };
+        let result = run(args);
+        let text = std::fs::read_to_string(&output);
+        std::fs::remove_dir_all(&folder).unwrap();
+        result.unwrap();
+        text.unwrap().lines().count()
+    }
+
+    #[test]
+    fn plain_digits_and_a_c_array_take_a_line_of_any_length() {
+        assert_eq!(lines("plain", &["-p", "-c", "1000000"]), 1);
+        assert_eq!(lines("most", &["-p", "-c", "18446744073709551615"]), 1);
+        assert_eq!(lines("rest", &["-p", "-c", "69999"]), 2);
+        // The first line, the bytes, the end of the array, and its length.
+        assert_eq!(lines("include", &["-i", "-c", "1000000"]), 4);
     }
 }

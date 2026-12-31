@@ -115,8 +115,11 @@ fn unescape(name: &str) -> Option<String> {
 /// On Windows a backslash is between the folders of each path, so there it
 /// does not start the escapes.
 pub fn escape(name: &str, windows: bool) -> (String, bool) {
-    if name.contains('\n') || (name.contains('\\') && !windows) {
-        let name = name.replace('\\', "\\\\").replace('\n', "\\n");
+    if name.contains(['\n', '\r']) || (name.contains('\\') && !windows) {
+        let name = name
+            .replace('\\', "\\\\")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r");
         (name, true)
     } else {
         (name.to_owned(), false)
@@ -239,9 +242,16 @@ mod tests {
 
     #[test]
     fn an_escaped_name_reads_back_the_same() {
-        for name in [r"back\slash", "two\nlines", "a\\nb", "plain name"] {
+        for name in [
+            r"back\slash",
+            "two\nlines",
+            "a\\nb",
+            "a\rb",
+            "end\r",
+            "plain name",
+        ] {
             let (text, escaped) = escape(name, false);
-            assert!(!text.contains('\n'));
+            assert!(!text.contains(['\n', '\r']));
             let start = if escaped { "\\" } else { "" };
             assert_eq!(good(&format!("{start}{DIGEST}  {text}")).name, name);
         }

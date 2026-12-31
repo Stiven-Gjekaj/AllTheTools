@@ -32,6 +32,9 @@ pub fn holders(target: &Path) -> Result<Vec<Holder>> {
     args.push(&path);
     let out = Command::new("lsof")
         .args(&args)
+        // lsof writes a character that is not ASCII as `\xc3\xa9` when the
+        // locale is not UTF-8, as in cron and in a launchd job.
+        .env("LC_ALL", "en_US.UTF-8")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
