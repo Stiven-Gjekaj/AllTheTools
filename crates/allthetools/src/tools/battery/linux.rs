@@ -7,13 +7,15 @@ use anyhow::{Context, Result};
 
 use super::parse::SysfsSupply;
 
-const FILES: [&str; 16] = [
+const FILES: [&str; 18] = [
     "type",
     "scope",
     "status",
     "capacity",
+    "energy_now",
     "energy_full",
     "energy_full_design",
+    "charge_now",
     "charge_full",
     "charge_full_design",
     "cycle_count",

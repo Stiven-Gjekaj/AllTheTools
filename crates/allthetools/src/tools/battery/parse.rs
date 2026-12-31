@@ -161,21 +161,25 @@ pub fn linux(supplies: &[SysfsSupply]) -> Vec<Battery> {
         .iter()
         .filter(|s| s.get("type").map(|t| t.trim()) == Some("Battery"))
         .filter(|s| s.get("scope").map(|t| t.trim()) != Some("Device"))
+        // A bay with no battery in it is 0.
+        .filter(|s| s.get("present").map(|t| t.trim()) != Some("0"))
         .map(|s| {
             let get = |name: &str| s.get(name).map(|v| v.trim());
             let number = |name: &str| get(name).and_then(|v| v.parse::<u64>().ok());
             // sysfs gives micro units. A battery reports energy or charge.
-            let (unit, design, full) = if number("energy_full").is_some() {
+            let (unit, design, full, now) = if number("energy_full").is_some() {
                 (
                     Unit::MilliwattHours,
                     number("energy_full_design"),
                     number("energy_full"),
+                    number("energy_now"),
                 )
             } else {
                 (
                     Unit::MilliampHours,
                     number("charge_full_design"),
                     number("charge_full"),
+                    number("charge_now"),
                 )
             };
             let state = match get("status") {
@@ -190,7 +194,12 @@ pub fn linux(supplies: &[SysfsSupply]) -> Vec<Battery> {
                 maker: text(get("manufacturer")),
                 serial: text(get("serial_number")),
                 state,
-                percent: number("capacity").map(|p| p as f64),
+                percent: number("capacity").map(|p| p as f64).or(match (now, full) {
+                    (Some(now), Some(full)) if full > 0 => {
+                        Some((now as f64 * 100.0 / full as f64).min(100.0))
+                    }
+                    _ => None,
+                }),
                 unit,
                 design_capacity: design.map(|v| v / 1000).filter(|v| *v > 0),
                 full_capacity: full.map(|v| v / 1000).filter(|v| *v > 0),
@@ -649,5 +658,28 @@ mod tests {
         let batteries = windows(json).unwrap();
         assert_eq!(batteries.len(), 1);
         assert_eq!(batteries[0].percent, Some(80.0));
+    }
+
+    #[test]
+    fn linux_skips_an_empty_bay() {
+        let bay = |present| supply(&[("type", "Battery"), ("present", present)]);
+        assert_eq!(linux(&[bay("0"), bay("1")]).len(), 1);
+    }
+
+    #[test]
+    fn linux_calculates_the_percentage_that_the_driver_does_not_give() {
+        let percent = |pairs: &[(&str, &str)]| {
+            let pairs = [&[("type", "Battery")], pairs].concat();
+            linux(&[supply(&pairs)])[0].percent
+        };
+        let energy = [("energy_full", "50000000"), ("energy_now", "20000000")];
+        assert_eq!(percent(&energy), Some(40.0));
+        let charge = [("charge_full", "4000000"), ("charge_now", "4100000")];
+        assert_eq!(percent(&charge), Some(100.0));
+        assert_eq!(percent(&[("energy_full", "50000000")]), None);
+        assert_eq!(
+            percent(&[("capacity", "7"), energy[0], energy[1]]),
+            Some(7.0)
+        );
     }
 }
