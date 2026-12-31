@@ -357,7 +357,8 @@ Hardware: macOS, against `vm_stat`.
 It shows the kinds of cores of a processor that has more than one, such as the
 performance and the efficiency cores of Apple and Intel. A cache that some
 cores share counts one time. Linux on Arm gives numbers for the maker and the
-part, and the tool names the common ones.
+part, and the tool names the common ones. Windows gives the base speed of the
+processor, and Linux gives the highest speed.
 
 Tested: unit tests with the values of an Apple M5, of a Linux server and of
 records of Windows. CI on the three hosts. Hardware: macOS on an Apple M5,
@@ -525,7 +526,10 @@ on another. It finds each library by the rules of the loader of its format:
 `ld.so` with `DT_RPATH`, `LD_LIBRARY_PATH`, `DT_RUNPATH` and `/etc/ld.so.conf`;
 dyld with `@rpath`, `@loader_path` and `@executable_path`; and the search of
 Windows. A library of macOS in the dyld shared cache, and an API set of
-Windows, have no file, and the output says so.
+Windows, have no file, and the output says so. On macOS the tool asks the cache
+itself, so a system library that this macOS does not have is `not found`. A
+missing library that the program links weakly is `not found (optional)`, and it
+is no fault.
 
 It reads the binary and runs nothing. The `ldd` of Linux can run the program.
 

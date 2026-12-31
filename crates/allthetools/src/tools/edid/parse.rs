@@ -17,6 +17,8 @@ pub struct Mode {
     pub height: u32,
     pub refresh_hz: f64,
     pub pixel_clock_khz: u32,
+    /// True when each refresh draws only half of the lines.
+    pub interlaced: bool,
 }
 
 /// What the EDID of one display says.
@@ -39,12 +41,13 @@ pub struct Display {
     pub model_year: bool,
     pub version: String,
     pub digital: bool,
+    /// The size of the screen. Zero says that the display gives none.
     pub width_cm: u8,
     pub height_cm: u8,
     /// The mode that the maker prefers, which is usually the native mode.
     pub preferred: Option<Mode>,
-    pub vertical_hz: Option<(u8, u8)>,
-    pub horizontal_khz: Option<(u8, u8)>,
+    pub vertical_hz: Option<(u16, u16)>,
+    pub horizontal_khz: Option<(u16, u16)>,
     pub max_pixel_clock_mhz: Option<u16>,
     /// The name of each extension block.
     pub extensions: Vec<String>,
@@ -78,17 +81,37 @@ fn timing(d: &[u8]) -> Option<Mode> {
     let h_blank = u32::from(d[3]) | (u32::from(d[4] & 0x0f) << 8);
     let height = u32::from(d[5]) | (u32::from(d[7] >> 4) << 8);
     let v_blank = u32::from(d[6]) | (u32::from(d[7] & 0x0f) << 8);
-    let total = (width + h_blank) * (height + v_blank);
-    if clock == 0 || total == 0 {
+    // An interlaced mode gives the lines of one of its two fields, and each
+    // field has half a line more.
+    let interlaced = d[17] & 0x80 != 0;
+    let (columns, lines) = (width + h_blank, height + v_blank);
+    if clock == 0 || columns == 0 || lines == 0 {
         return None;
     }
-    let refresh = f64::from(clock) * 1000.0 / f64::from(total);
+    let (height, field) = match interlaced {
+        true => (height * 2, f64::from(lines) + 0.5),
+        false => (height, f64::from(lines)),
+    };
+    let total = f64::from(columns) * field;
+    let refresh = f64::from(clock) * 1000.0 / total;
     Some(Mode {
         width,
         height,
         refresh_hz: (refresh * 100.0).round() / 100.0,
         pixel_clock_khz: clock,
+        interlaced,
     })
+}
+
+/// A range of rates. EDID 1.4 adds 255 to a rate that does not fit into a
+/// byte: bit 1 of the flags for the highest rate, and bit 0 with it for the
+/// lowest rate too.
+fn range(low: u8, high: u8, flags: u8) -> (u16, u16) {
+    let more = |on: bool| if on { 255 } else { 0 };
+    (
+        u16::from(low) + more(flags & 0b11 == 0b11),
+        u16::from(high) + more(flags & 0b10 != 0),
+    )
 }
 
 fn extension_name(tag: u8) -> String {
@@ -129,6 +152,12 @@ pub fn decode(bytes: &[u8], source: Option<String>) -> Result<Display> {
         })
         .collect();
     let week = bytes[16];
+    // When one of the two is zero, the other is an aspect ratio, and the
+    // display gives no size.
+    let (width_cm, height_cm) = match (bytes[21], bytes[22]) {
+        (0, _) | (_, 0) => (0, 0),
+        size => size,
+    };
     let mut display = Display {
         source,
         maker,
@@ -141,8 +170,8 @@ pub fn decode(bytes: &[u8], source: Option<String>) -> Result<Display> {
         model_year: week == 0xff,
         version: format!("{}.{}", bytes[18], bytes[19]),
         digital: bytes[20] & 0x80 != 0,
-        width_cm: bytes[21],
-        height_cm: bytes[22],
+        width_cm,
+        height_cm,
         preferred: None,
         vertical_hz: None,
         horizontal_khz: None,
@@ -163,8 +192,8 @@ pub fn decode(bytes: &[u8], source: Option<String>) -> Result<Display> {
             0xfc => display.name = descriptor_text(&d[5..]),
             0xff => display.serial = descriptor_text(&d[5..]),
             0xfd => {
-                display.vertical_hz = Some((d[5], d[6]));
-                display.horizontal_khz = Some((d[7], d[8]));
+                display.vertical_hz = Some(range(d[5], d[6], d[4]));
+                display.horizontal_khz = Some(range(d[7], d[8], d[4] >> 2));
                 display.max_pixel_clock_mhz = Some(u16::from(d[9]) * 10);
             }
             _ => {}
@@ -233,8 +262,11 @@ pub fn lines(display: &Display) -> Vec<(String, String)> {
         push(
             "Preferred",
             format!(
-                "{} x {} at {:.2} Hz",
-                mode.width, mode.height, mode.refresh_hz
+                "{} x {}{} at {:.2} Hz",
+                mode.width,
+                mode.height,
+                if mode.interlaced { " interlaced" } else { "" },
+                mode.refresh_hz
             ),
         );
     }
@@ -402,5 +434,44 @@ mod tests {
     #[test]
     fn empty_ioreg_output_is_no_display() {
         assert!(from_ioreg(b"").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_rate_above_255_has_its_offset() {
+        let ranges = |flags| {
+            let mut b = bytes(PORTABLE);
+            // The descriptor of the ranges is the third one.
+            b[90..100].copy_from_slice(&[0, 0, 0, 0xfd, flags, 48, 105, 30, 200, 60]);
+            let d = decode(&b, None).unwrap();
+            (d.vertical_hz.unwrap(), d.horizontal_khz.unwrap())
+        };
+        assert_eq!(ranges(0b0000), ((48, 105), (30, 200)));
+        assert_eq!(ranges(0b0010), ((48, 360), (30, 200)));
+        assert_eq!(ranges(0b0011), ((303, 360), (30, 200)));
+        assert_eq!(ranges(0b1000), ((48, 105), (30, 455)));
+        assert_eq!(ranges(0b1100), ((48, 105), (285, 455)));
+    }
+
+    #[test]
+    fn an_aspect_ratio_is_no_size() {
+        for (width, height) in [(79, 0), (0, 79), (0, 0)] {
+            let mut b = bytes(PORTABLE);
+            (b[21], b[22]) = (width, height);
+            let d = decode(&b, None).unwrap();
+            assert_eq!((d.width_cm, d.height_cm), (0, 0));
+        }
+    }
+
+    // The timing of 1920 x 1080 interlaced at 60 Hz, from CTA-861.
+    #[test]
+    fn an_interlaced_mode_has_the_lines_of_both_fields() {
+        let mode = timing(&[
+            0x01, 0x1d, 0x80, 0x18, 0x71, 0x1c, 0x16, 0x20, 0x58, 0x2c, 0x25, 0, 0, 0, 0, 0, 0,
+            0x9e,
+        ])
+        .unwrap();
+        assert_eq!((mode.width, mode.height), (1920, 1080));
+        assert_eq!(mode.refresh_hz, 60.0);
+        assert!(mode.interlaced);
     }
 }

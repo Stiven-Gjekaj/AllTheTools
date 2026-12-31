@@ -61,9 +61,10 @@ jobs:
 
       # No unit test reaches a host file, so this step is the only place that
       # proves the host file of each tool compiles, links, finds the host API
-      # and returns. Each tool here reads and changes nothing.
+      # and returns. Most steps only read. The head of the script names the
+      # steps that do more, such as the network test and the scan of Wi-Fi.
       - run: cargo build -p allthetools --locked
-      - name: run the tools that only read
+      - name: run the tools on this host
         run: scripts/smoke.sh target/debug/att
 
   # A shim that belongs to one host is compiled only on that host, so a break

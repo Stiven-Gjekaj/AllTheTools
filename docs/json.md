@@ -4,8 +4,9 @@
 
 # The JSON output
 
-Each tool that lists or measures takes `--json`, and prints one line of JSON
-on the output stream. This file names each field. The tests in
+Each tool with a section in this file takes `--json`, and prints one line of
+JSON on the output stream. The other tools have no `--json`. This file names
+each field. The tests in
 `crates/allthetools/src/contract.rs` hold the same names, so a change to a
 field fails the tests before it reaches a release.
 
@@ -243,8 +244,9 @@ One object.
 | `sockets` | number or null | The count of processor packages |
 | `cores` | number | The count of cores |
 | `threads` | number | The count of logical processors |
-| `kinds` | list | The kinds of cores, when the processor has more than one |
-| `max_mhz` | number or null | The highest speed |
+| `kinds` | list | The kinds of cores, when the processor has more than one. Always `[]` on Linux |
+| `max_mhz` | number or null | The highest speed. Windows gives none |
+| `base_mhz` | number or null | The base speed. Only Windows gives it |
 | `caches` | list | The caches, each group as below |
 | `flags` | list of strings | The features of the processor |
 
@@ -269,8 +271,8 @@ A list of displays.
 | `model_year` | bool | True when `year` is the model year |
 | `version` | string | The version of EDID, such as `1.4` |
 | `digital` | bool | True for a digital input |
-| `width_cm` | number | The width of the screen |
-| `height_cm` | number | The height of the screen |
+| `width_cm` | number | The width of the screen. Zero says that the display gives no size |
+| `height_cm` | number | The height of the screen. Zero says that the display gives no size |
 | `preferred` | object or null | The preferred mode, as below |
 | `vertical_hz` | pair or null | The lowest and the highest vertical rate |
 | `horizontal_khz` | pair or null | The lowest and the highest horizontal rate |
@@ -279,7 +281,29 @@ A list of displays.
 | `checksum_ok` | bool | True when the base block adds up |
 | `edid` | string | The whole EDID, as hex digits |
 
-A mode has `width`, `height`, `refresh_hz` and `pixel_clock_khz`.
+A mode has `width`, `height`, `refresh_hz`, `pixel_clock_khz` and `interlaced`
+(bool, true when each refresh draws only half of the lines).
+
+### `att ddc list --json`
+
+A list of the external monitors that answer.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `monitor` | number | The number that `--monitor` takes |
+| `name` | string | The name of the monitor, or of its port |
+
+### `att ddc get --json`
+
+One object.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `monitor` | number | The number of the monitor |
+| `feature` | string | The name of the feature, or its code such as `0xe0` when it has no name |
+| `code` | number | The VCP code of the feature |
+| `current` | number | The value now |
+| `max` | number | The highest value |
 
 ## Network
 
@@ -292,9 +316,9 @@ One object.
 | `server` | string | The name of the server |
 | `address` | string | The address of the server |
 | `idle_latency_ms` | number or null | The latency with no load |
-| `download_mbps` | number | The speed of the download |
+| `download_mbps` | number | The speed of the download. Zero when the server refuses it |
 | `download_latency_ms` | number or null | The latency during the download |
-| `upload_mbps` | number | The speed of the upload |
+| `upload_mbps` | number | The speed of the upload. Zero when the server refuses it |
 | `upload_latency_ms` | number or null | The latency during the upload |
 | `responsiveness_rpm` | number or null | The round trips each minute under load |
 | `probes` | number | The count of latency probes |
@@ -371,3 +395,4 @@ A library:
 | `status` | string | `found`, `not found`, `shared cache` or `API set` |
 | `depth` | number | The level in the tree, 1 for a library that the binary names |
 | `repeat` | bool | True when the library shows higher in the tree already |
+| `optional` | bool | True when the program starts without the library, because only weak links of Mach-O reach it. A library that is missing and optional does not change the exit code |

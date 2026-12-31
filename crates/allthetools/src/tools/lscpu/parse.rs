@@ -38,6 +38,9 @@ pub struct Cpu {
     pub threads: u32,
     pub kinds: Vec<Kind>,
     pub max_mhz: Option<u32>,
+    /// The speed that the maker names for the processor, which it can pass
+    /// for a short time. Windows gives this speed, and not the highest one.
+    pub base_mhz: Option<u32>,
     pub caches: Vec<Cache>,
     pub flags: Vec<String>,
 }
@@ -105,6 +108,9 @@ impl Cpu {
         if let Some(mhz) = self.max_mhz {
             push("Max speed", format!("{:.2} GHz", f64::from(mhz) / 1000.0));
         }
+        if let Some(mhz) = self.base_mhz {
+            push("Base speed", format!("{:.2} GHz", f64::from(mhz) / 1000.0));
+        }
         let mut levels: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for cache in &self.caches {
             let name = format!("L{}{}", cache.level, kind_label(&cache.kind));
@@ -134,7 +140,7 @@ pub fn sysfs_size(text: &str) -> Option<u64> {
         'G' => (&text[..text.len() - 1], 1024 * 1024 * 1024),
         _ => (text, 1),
     };
-    Some(number.parse::<u64>().ok()? * scale)
+    number.parse::<u64>().ok()?.checked_mul(scale)
 }
 
 /// One logical processor of Linux, from /sys/devices/system/cpu.
@@ -142,6 +148,8 @@ pub fn sysfs_size(text: &str) -> Option<u64> {
 pub struct LinuxCpu {
     pub package: Option<u32>,
     pub core: Option<u32>,
+    /// The highest speed of this processor, in kHz.
+    pub max_khz: Option<u64>,
     /// The level, the type, the size and the list of processors that share
     /// each cache.
     pub caches: Vec<(u8, String, String, String)>,
@@ -178,7 +186,7 @@ fn arm_name(implementer: &str, part: &str) -> (Option<String>, Option<String>) {
 }
 
 /// The processor of Linux, from /proc/cpuinfo and from sysfs.
-pub fn linux(arch: &str, cpuinfo: &str, cpus: &[LinuxCpu], max_khz: Option<u64>) -> Cpu {
+pub fn linux(arch: &str, cpuinfo: &str, cpus: &[LinuxCpu]) -> Cpu {
     let field = |key: &str| -> Option<String> {
         cpuinfo.lines().find_map(|line| {
             let (name, value) = line.split_once(':')?;
@@ -225,7 +233,13 @@ pub fn linux(arch: &str, cpuinfo: &str, cpus: &[LinuxCpu], max_khz: Option<u64>)
         cores: cores.len() as u32,
         threads: cpus.len() as u32,
         kinds: Vec::new(),
-        max_mhz: max_khz.map(|k| (k / 1000) as u32),
+        // The first processor can be of the slow kind.
+        max_mhz: cpus
+            .iter()
+            .filter_map(|c| c.max_khz)
+            .max()
+            .map(|k| (k / 1000) as u32),
+        base_mhz: None,
         caches: group(caches),
         flags,
     }
@@ -307,6 +321,7 @@ pub fn macos(arch: &str, input: MacInput) -> Cpu {
         threads: input.logical,
         kinds,
         max_mhz: input.max_hz.map(|hz| (hz / 1_000_000) as u32),
+        base_mhz: None,
         caches: group(caches.into_iter().filter(|c| c.2 > 0)),
         flags: input.features,
     }
@@ -406,7 +421,8 @@ pub fn windows(
         cores,
         threads,
         kinds,
-        max_mhz: mhz,
+        max_mhz: None,
+        base_mhz: mhz,
         caches: group(caches),
         flags: Vec::new(),
     }
@@ -481,6 +497,8 @@ flags\t\t: fpu vme sse sse2 avx2
                 LinuxCpu {
                     package: Some(0),
                     core: Some(core),
+                    // The first core is slower than the second one.
+                    max_khz: Some(if core == 0 { 2_400_000 } else { 3_500_000 }),
                     caches: vec![
                         (1, "Data".to_owned(), "48K".to_owned(), pair.clone()),
                         (1, "Instruction".to_owned(), "32K".to_owned(), pair.clone()),
@@ -494,7 +512,7 @@ flags\t\t: fpu vme sse sse2 avx2
 
     #[test]
     fn linux_counts_cores_threads_and_shared_caches() {
-        let cpu = linux("x86_64", CPUINFO_X86, &x86_cpus(), Some(3_500_000));
+        let cpu = linux("x86_64", CPUINFO_X86, &x86_cpus());
         assert_eq!((cpu.sockets, cpu.cores, cpu.threads), (Some(1), 2, 4));
         assert_eq!(cpu.vendor.as_deref(), Some("GenuineIntel"));
         assert_eq!(cpu.max_mhz, Some(3500));
@@ -534,7 +552,7 @@ flags\t\t: fpu vme sse sse2 avx2
     fn linux_on_arm_names_the_part() {
         let info =
             "processor\t: 0\nCPU implementer\t: 0x41\nCPU part\t: 0xd0c\nFeatures\t: fp asimd\n";
-        let cpu = linux("aarch64", info, &[LinuxCpu::default()], None);
+        let cpu = linux("aarch64", info, &[LinuxCpu::default()]);
         assert_eq!(cpu.vendor.as_deref(), Some("ARM"));
         assert_eq!(cpu.model.as_deref(), Some("Neoverse-N1"));
         assert_eq!(cpu.flags, ["fp", "asimd"]);
@@ -547,6 +565,7 @@ flags\t\t: fpu vme sse sse2 avx2
         assert_eq!(sysfs_size("8M\n"), Some(8 << 20));
         assert_eq!(sysfs_size("512"), Some(512));
         assert_eq!(sysfs_size("x"), None);
+        assert_eq!(sysfs_size("18446744073709551615K"), None);
     }
 
     /// A record of a core: relation 0, its size, flags, class, 20 bytes,
@@ -605,6 +624,11 @@ flags\t\t: fpu vme sse sse2 avx2
                     cores: 2
                 }
             ]
+        );
+        assert_eq!((cpu.max_mhz, cpu.base_mhz), (None, Some(2400)));
+        assert!(
+            cpu.lines()
+                .contains(&("Base speed".to_owned(), "2.40 GHz".to_owned()))
         );
         assert_eq!(cpu.caches.len(), 2);
         assert_eq!(cpu.caches[1].size, 24 << 20);

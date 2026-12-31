@@ -55,18 +55,24 @@ a patch release.
   extension blocks.
 - **`att free`** on Windows gives no count of the memory that holds nothing.
 - **`att lscpu`** on Apple silicon gives no speed and no features, because
-  macOS does not give them.
+  macOS does not give them. On Windows it gives the base speed, and not the
+  highest one. On Linux it does not name the kinds of cores.
 
 ## Network
 
 - **`att wifi`** shows the names of the networks only when the terminal has
   the permission for the location on macOS and on Windows 11.
+- **`att wifi`** on Linux calculates the signal in dBm from the percentage of
+  NetworkManager, so a signal above -40 dBm shows as -40.
 - **`att flushdns`** needs root on Linux and macOS. A Linux host with no
   systemd-resolved and no nscd keeps no DNS cache.
 - **`att netquality`** measures against the servers of Cloudflare only.
 
 ## Shell
 
+- **`att ldd`** asks the dyld shared cache of macOS for each system library. On
+  Linux and Windows there is no cache to ask, so a system library of a Mach-O
+  file counts as present there.
 - **`att notify`** on macOS shows the notification as Script Editor, and
   System Settings can turn those off.
 - **`att say`** with spd-say cannot write a file.

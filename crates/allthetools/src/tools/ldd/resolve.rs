@@ -14,6 +14,15 @@ pub trait Files {
     fn is_file(&self, path: &Path) -> bool;
     /// The first `len` bytes of a file, or `None` when it cannot be read.
     fn head(&self, path: &Path, len: usize) -> Option<Vec<u8>>;
+    /// True when this host has a dyld shared cache to ask, as macOS has.
+    fn has_cache(&self) -> bool {
+        false
+    }
+    /// True when the dyld shared cache holds the library. A host with no
+    /// cache cannot know, and says true for each system library.
+    fn in_cache(&self, _path: &Path) -> bool {
+        true
+    }
 }
 
 /// Where a library is.
@@ -49,15 +58,60 @@ pub struct Host {
 pub struct Loader<'a> {
     pub binary: &'a Binary,
     pub path: &'a Path,
-    pub main: &'a Binary,
     pub main_path: &'a Path,
+    /// The search paths of each binary between this one and the program, as
+    /// [`Loader::rpaths`] of its own loader gave them.
+    pub inherited: &'a [String],
+}
+
+impl Loader<'_> {
+    /// The search paths that count for a library of this binary: its own,
+    /// then the ones of the binary that loaded it, up to the program. Each
+    /// name of a directory in them is the directory of the binary that holds
+    /// the path. ld.so and dyld both search in this order.
+    pub fn rpaths(&self) -> Vec<String> {
+        let own = match self.binary.kind {
+            // DT_RUNPATH turns the DT_RPATH of the same binary off.
+            Kind::Elf { .. } if !self.binary.runpath.is_empty() => &[][..],
+            _ => &self.binary.rpath[..],
+        };
+        own.iter()
+            .map(|path| self.expand(path))
+            .chain(self.inherited.iter().cloned())
+            .collect()
+    }
+
+    /// Put the real directories in place of the names that the loader of the
+    /// format knows, such as `$ORIGIN` and `@loader_path`.
+    fn expand(&self, path: &str) -> String {
+        match self.binary.kind {
+            Kind::Elf { is_64, .. } => {
+                let origin = dir_of(self.path);
+                let lib = if is_64 { "lib64" } else { "lib" };
+                path.replace("${ORIGIN}", &origin)
+                    .replace("$ORIGIN", &origin)
+                    .replace("${LIB}", lib)
+                    .replace("$LIB", lib)
+            }
+            Kind::MachO { .. } => {
+                if let Some(rest) = path.strip_prefix("@loader_path") {
+                    format!("{}{rest}", dir_of(self.path))
+                } else if let Some(rest) = path.strip_prefix("@executable_path") {
+                    format!("{}{rest}", dir_of(self.main_path))
+                } else {
+                    path.to_owned()
+                }
+            }
+            Kind::Pe { .. } => path.to_owned(),
+        }
+    }
 }
 
 pub fn find(name: &str, loader: &Loader<'_>, host: &Host, files: &dyn Files) -> Found {
     match loader.binary.kind {
         Kind::Elf { .. } => elf(name, loader, host, files),
         Kind::MachO { .. } => mach(name, loader, files),
-        Kind::Pe { is_64, .. } => pe(name, loader, host, files, is_64),
+        Kind::Pe { is_64, machine } => pe(name, loader, host, files, is_64, machine),
     }
 }
 
@@ -72,7 +126,8 @@ fn join(dir: &str, name: &str) -> PathBuf {
     PathBuf::from(format!("{}/{}", dir.trim_end_matches('/'), name))
 }
 
-/// The order of ld.so: DT_RPATH when the binary has no DT_RUNPATH, then
+/// The order of ld.so: DT_RPATH of the binary and of each binary that loaded
+/// it, when the binary has no DT_RUNPATH, then
 /// LD_LIBRARY_PATH, then DT_RUNPATH, then the cache and the defaults.
 fn elf(name: &str, loader: &Loader<'_>, host: &Host, files: &dyn Files) -> Found {
     let binary = loader.binary;
@@ -85,31 +140,12 @@ fn elf(name: &str, loader: &Loader<'_>, host: &Host, files: &dyn Files) -> Found
         };
     }
 
-    let origin = dir_of(loader.path);
-    let lib = match binary.kind {
-        Kind::Elf { is_64: true, .. } => "lib64",
-        _ => "lib",
-    };
-    let expand = |dir: &str| {
-        dir.replace("${ORIGIN}", &origin)
-            .replace("$ORIGIN", &origin)
-            .replace("${LIB}", lib)
-            .replace("$LIB", lib)
-    };
-
     let mut dirs: Vec<String> = Vec::new();
     if binary.runpath.is_empty() {
-        dirs.extend(binary.rpath.iter().map(|d| expand(d)));
-        if !std::ptr::eq(loader.binary, loader.main) && loader.main.runpath.is_empty() {
-            let main_origin = dir_of(loader.main_path);
-            dirs.extend(loader.main.rpath.iter().map(|d| {
-                d.replace("${ORIGIN}", &main_origin)
-                    .replace("$ORIGIN", &main_origin)
-            }));
-        }
+        dirs.extend(loader.rpaths());
     }
     dirs.extend(host.ld_library_path.iter().cloned());
-    dirs.extend(binary.runpath.iter().map(|d| expand(d)));
+    dirs.extend(binary.runpath.iter().map(|d| loader.expand(d)));
     dirs.extend(host.elf_dirs.iter().cloned());
 
     for dir in dirs {
@@ -127,50 +163,57 @@ fn elf(name: &str, loader: &Loader<'_>, host: &Host, files: &dyn Files) -> Found
 
 /// The rules of dyld: @rpath, @loader_path and @executable_path, then an
 /// absolute path. A system library that is not a file is in the shared
-/// cache.
+/// cache, when the cache holds it.
 fn mach(name: &str, loader: &Loader<'_>, files: &dyn Files) -> Found {
-    let loader_dir = dir_of(loader.path);
-    let exec_dir = dir_of(loader.main_path);
-    let expand = |path: &str| {
-        if let Some(rest) = path.strip_prefix("@loader_path") {
-            format!("{loader_dir}{rest}")
-        } else if let Some(rest) = path.strip_prefix("@executable_path") {
-            format!("{exec_dir}{rest}")
-        } else {
-            path.to_owned()
-        }
-    };
-
     if let Some(rest) = name.strip_prefix("@rpath/") {
-        let rpaths = loader.binary.rpath.iter().chain(&loader.main.rpath);
-        for rpath in rpaths {
-            let path = join(&expand(rpath), rest);
-            if files.is_file(&path) {
-                return Found::File(path);
+        let mut found = Found::NotFound;
+        for rpath in loader.rpaths() {
+            match locate(join(&rpath, rest), files) {
+                Found::NotFound => {}
+                // With no cache to ask, a file in a later path is better.
+                Found::SharedCache if !files.has_cache() => found = Found::SharedCache,
+                other => return other,
             }
         }
-        return Found::NotFound;
+        return found;
     }
+    locate(PathBuf::from(loader.expand(name)), files)
+}
 
-    let path = PathBuf::from(expand(name));
+/// The file of a full path on macOS, or the shared cache.
+fn locate(path: PathBuf, files: &dyn Files) -> Found {
     if files.is_file(&path) {
         Found::File(path)
-    } else if name.starts_with("/usr/lib/") || name.starts_with("/System/Library/") {
+    } else if system_folder(&path) && files.in_cache(&path) {
         Found::SharedCache
     } else {
         Found::NotFound
     }
 }
 
+/// True for a path in a folder whose libraries macOS keeps in the cache.
+fn system_folder(path: &Path) -> bool {
+    path.starts_with("/usr/lib") || path.starts_with("/System/Library")
+}
+
 /// The search of Windows for a program that is not packaged: an API set,
 /// then the directory of the program, then the system directories and PATH.
-fn pe(name: &str, loader: &Loader<'_>, host: &Host, files: &dyn Files, is_64: bool) -> Found {
+/// The directory of a library that needs another library does not count. A
+/// library for another machine cannot load, so it does not count too.
+fn pe(
+    name: &str,
+    loader: &Loader<'_>,
+    host: &Host,
+    files: &dyn Files,
+    is_64: bool,
+    machine: u16,
+) -> Found {
     let lower = name.to_ascii_lowercase();
     if lower.starts_with("api-ms-win-") || lower.starts_with("ext-ms-") {
         return Found::ApiSet;
     }
     let own = loader
-        .path
+        .main_path
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
@@ -181,11 +224,25 @@ fn pe(name: &str, loader: &Loader<'_>, host: &Host, files: &dyn Files, is_64: bo
     };
     for dir in std::iter::once(&own).chain(system) {
         let path = dir.join(name);
-        if files.is_file(&path) {
+        if files.is_file(&path)
+            && files
+                .head(&path, 4096)
+                .and_then(|head| parse::pe_machine(&head))
+                .is_none_or(|found| pe_loads(machine, found))
+        {
             return Found::File(path);
         }
     }
     Found::NotFound
+}
+
+/// True when a program for one machine loads a library for the other. The
+/// system libraries of Windows on Arm hold code for x64 programs too, and
+/// their header names Arm.
+fn pe_loads(program: u16, library: u16) -> bool {
+    const X64: u16 = 0x8664;
+    const ARM64: u16 = 0xaa64;
+    program == library || (program, library) == (X64, ARM64)
 }
 
 #[cfg(test)]
@@ -217,6 +274,7 @@ mod tests {
         Binary {
             kind,
             needed: Vec::new(),
+            weak: Vec::new(),
             rpath: Vec::new(),
             runpath: Vec::new(),
             interpreter: None,
@@ -232,8 +290,8 @@ mod tests {
         Loader {
             binary,
             path,
-            main: binary,
             main_path: path,
+            inherited: &[],
         }
     }
 
@@ -355,6 +413,119 @@ mod tests {
         assert_eq!(found("@rpath/libnone.dylib"), Found::NotFound);
     }
 
+    /// A Mac with these files, and with these libraries in its cache.
+    struct Mac(&'static [&'static str], &'static [&'static str]);
+
+    impl Files for Mac {
+        fn is_file(&self, path: &Path) -> bool {
+            self.0.iter().any(|p| Path::new(p) == path)
+        }
+        fn head(&self, _: &Path, _: usize) -> Option<Vec<u8>> {
+            None
+        }
+        fn has_cache(&self) -> bool {
+            true
+        }
+        fn in_cache(&self, path: &Path) -> bool {
+            self.1.iter().any(|p| Path::new(p) == path)
+        }
+    }
+
+    #[test]
+    fn mach_o_system_library_that_the_cache_does_not_hold_is_not_found() {
+        let mac = Mac(&[], &["/usr/lib/libSystem.B.dylib"]);
+        let bin = binary(ARM64);
+        let path = PathBuf::from("/usr/local/bin/tool");
+        let found = |name| find(name, &loader(&bin, &path), &Host::default(), &mac);
+        assert_eq!(found("/usr/lib/libSystem.B.dylib"), Found::SharedCache);
+        assert_eq!(found("/usr/lib/libgone.dylib"), Found::NotFound);
+    }
+
+    #[test]
+    fn mach_o_uses_the_rpaths_of_each_binary_in_the_chain() {
+        let mac = Mac(&["/app/x/y/libD.dylib"], &[]);
+        let main = PathBuf::from("/app/tool");
+        let mut b = binary(ARM64);
+        b.rpath = vec!["@loader_path/y".into()];
+        let from_b = Loader {
+            binary: &b,
+            path: Path::new("/app/x/libB.dylib"),
+            main_path: &main,
+            inherited: &[],
+        }
+        .rpaths();
+        let c = binary(ARM64);
+        let from_c = Loader {
+            binary: &c,
+            path: Path::new("/app/x/y/libC.dylib"),
+            main_path: &main,
+            inherited: &from_b,
+        };
+        assert_eq!(
+            find("@rpath/libD.dylib", &from_c, &Host::default(), &mac),
+            Found::File(PathBuf::from("/app/x/y/libD.dylib"))
+        );
+    }
+
+    #[test]
+    fn mach_o_finds_a_library_of_an_rpath_in_the_shared_cache() {
+        let name = "@rpath/libswift_Concurrency.dylib";
+        let mut bin = binary(ARM64);
+        bin.rpath = vec!["/usr/lib/swift".into(), "@loader_path".into()];
+        let path = PathBuf::from("/app/tool");
+        let copy = "/app/libswift_Concurrency.dylib";
+
+        let mac = Mac(&[], &["/usr/lib/swift/libswift_Concurrency.dylib"]);
+        let load = loader(&bin, &path);
+        assert_eq!(
+            find(name, &load, &Host::default(), &mac),
+            Found::SharedCache
+        );
+        // An older macOS has no such library, and the program brings one.
+        let old = Mac(&["/app/libswift_Concurrency.dylib"], &[]);
+        assert_eq!(
+            find(name, &load, &Host::default(), &old),
+            Found::File(copy.into())
+        );
+        // Linux has no cache to ask, so the file that it sees is the answer.
+        let linux = Memory(HashMap::from([(copy.into(), Vec::new())]));
+        assert_eq!(
+            find(name, &load, &Host::default(), &linux),
+            Found::File(copy.into())
+        );
+    }
+
+    #[test]
+    fn elf_uses_the_rpath_of_each_binary_in_the_chain() {
+        let files = Memory(HashMap::from([
+            (PathBuf::from("/app/lib64/libc1.so"), elf_head(true, 0x3e)),
+            (PathBuf::from("/mid/own/libc2.so"), elf_head(true, 0x3e)),
+        ]));
+        let main_path = PathBuf::from("/app/tool");
+        let mut main = binary(X86_64);
+        main.rpath = vec!["$ORIGIN/$LIB".into()];
+        let from_main = loader(&main, &main_path).rpaths();
+        let mut middle = binary(X86_64);
+        middle.rpath = vec!["$ORIGIN/own".into()];
+        let from_middle = Loader {
+            binary: &middle,
+            path: Path::new("/mid/libm.so"),
+            main_path: &main_path,
+            inherited: &from_main,
+        }
+        .rpaths();
+        let last = binary(X86_64);
+        let load = Loader {
+            binary: &last,
+            path: Path::new("/mid/own/liblast.so"),
+            main_path: &main_path,
+            inherited: &from_middle,
+        };
+        let found = |name| find(name, &load, &Host::default(), &files);
+        assert_eq!(found("libc1.so"), Found::File("/app/lib64/libc1.so".into()));
+        assert_eq!(found("libc2.so"), Found::File("/mid/own/libc2.so".into()));
+    }
+
     #[test]
     fn pe_takes_the_directory_of_the_program_first() {
         let program_dir = PathBuf::from("C:/Program Files/App");
@@ -384,6 +555,66 @@ mod tests {
         );
         assert_eq!(found("api-ms-win-crt-runtime-l1-1-0.dll"), Found::ApiSet);
         assert_eq!(found("missing.dll"), Found::NotFound);
+    }
+
+    fn pe_head(machine: u16) -> Vec<u8> {
+        let mut head = vec![0u8; 0x100];
+        head[..2].copy_from_slice(b"MZ");
+        head[0x3c] = 0x80;
+        head[0x80..0x84].copy_from_slice(b"PE\0\0");
+        head[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+        head
+    }
+
+    #[test]
+    fn pe_library_of_a_library_is_in_the_directory_of_the_program() {
+        let files = Memory(HashMap::from([
+            (PathBuf::from("/app/b.dll"), Vec::new()),
+            (PathBuf::from("/onpath/c.dll"), Vec::new()),
+        ]));
+        let bin = binary(Kind::Pe {
+            is_64: true,
+            machine: 0x8664,
+        });
+        let load = Loader {
+            binary: &bin,
+            path: Path::new("/onpath/a.dll"),
+            main_path: Path::new("/app/app.exe"),
+            inherited: &[],
+        };
+        let found = |name| find(name, &load, &Host::default(), &files);
+        assert_eq!(found("b.dll"), Found::File("/app/b.dll".into()));
+        assert_eq!(found("c.dll"), Found::NotFound, "beside a.dll only");
+    }
+
+    #[test]
+    fn pe_skips_a_library_for_another_machine() {
+        let files = Memory(HashMap::from([
+            (PathBuf::from("/old/a.dll"), pe_head(0x14c)),
+            (PathBuf::from("/new/a.dll"), pe_head(0x8664)),
+            (PathBuf::from("/old/b.dll"), pe_head(0x14c)),
+            (PathBuf::from("/new/arm.dll"), pe_head(0xaa64)),
+        ]));
+        let host = Host {
+            windows_dirs_64: vec!["/old".into(), "/new".into()],
+            ..Host::default()
+        };
+        let found = |machine, name| {
+            let bin = binary(Kind::Pe {
+                is_64: true,
+                machine,
+            });
+            find(
+                name,
+                &loader(&bin, Path::new("/app/app.exe")),
+                &host,
+                &files,
+            )
+        };
+        assert_eq!(found(0x8664, "a.dll"), Found::File("/new/a.dll".into()));
+        assert_eq!(found(0x8664, "b.dll"), Found::NotFound);
+        assert_eq!(found(0x8664, "arm.dll"), Found::File("/new/arm.dll".into()));
+        assert_eq!(found(0xaa64, "a.dll"), Found::NotFound);
     }
 
     #[test]

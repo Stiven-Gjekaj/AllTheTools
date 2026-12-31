@@ -79,6 +79,12 @@ fn battery() {
 }
 
 #[test]
+fn ddc() {
+    holds::<tools::ddc::Listed>(&["monitor", "name"]);
+    holds::<tools::ddc::Value>(&["monitor", "feature", "code", "current", "max"]);
+}
+
+#[test]
 fn df() {
     holds::<tools::df::parse::Volume>(&["source", "fstype", "mount", "size", "used", "available"]);
 }
@@ -113,7 +119,13 @@ fn edid() {
         "checksum_ok",
         "edid",
     ]);
-    holds::<tools::edid::parse::Mode>(&["width", "height", "refresh_hz", "pixel_clock_khz"]);
+    holds::<tools::edid::parse::Mode>(&[
+        "width",
+        "height",
+        "refresh_hz",
+        "pixel_clock_khz",
+        "interlaced",
+    ]);
 }
 
 #[test]
@@ -150,7 +162,7 @@ fn ip() {
 #[test]
 fn ldd() {
     holds::<tools::ldd::Report>(&["file", "format", "interpreter", "libraries"]);
-    holds::<tools::ldd::Entry>(&["name", "path", "status", "depth", "repeat"]);
+    holds::<tools::ldd::Entry>(&["name", "path", "status", "depth", "repeat", "optional"]);
 }
 
 #[test]
@@ -194,6 +206,7 @@ fn lscpu() {
         "threads",
         "kinds",
         "max_mhz",
+        "base_mhz",
         "caches",
         "flags",
     ]);

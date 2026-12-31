@@ -234,7 +234,7 @@ fn line_parsers_take_any_text() {
         let _ = tools::uptime::parse::loadavg(&text);
         let _ = tools::uptime::parse::proc_uptime(&text);
         let _ = tools::lscpu::parse::sysfs_size(&text);
-        let _ = tools::lscpu::parse::linux("x86_64", &text, &[], None);
+        let _ = tools::lscpu::parse::linux("x86_64", &text, &[]);
         let _ = tools::wifi::parse::nmcli(&text);
         let _ = tools::whoholds::parse::linux_maps(&text);
         let _ = tools::whoholds::parse::lsof(&text);

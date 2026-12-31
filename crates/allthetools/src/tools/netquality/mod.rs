@@ -93,10 +93,11 @@ pub fn run(args: Args) -> Result<i32> {
         (1..=64).contains(&args.connections),
         "give from 1 to 64 connections"
     );
-    let address = (args.server.as_str(), 80)
+    let addresses: Vec<SocketAddr> = (args.server.as_str(), 80)
         .to_socket_addrs()
         .with_context(|| format!("could not find the address of {}", args.server))?
-        .next()
+        .collect();
+    let address = first_that_answers(&addresses)
         .with_context(|| format!("{} has no address", args.server))?;
     let server = Server {
         host: args.server.clone(),
@@ -198,6 +199,17 @@ fn print(report: &Report) {
     }
 }
 
+/// The first address that takes a connection. A host can have an IPv6 address
+/// on a network whose IPv6 does not work, and then the IPv4 address answers.
+/// With no answer at all, the first address stays, and the probes then fail.
+fn first_that_answers(addresses: &[SocketAddr]) -> Option<SocketAddr> {
+    addresses
+        .iter()
+        .find(|address| TcpStream::connect_timeout(address, Duration::from_secs(2)).is_ok())
+        .or(addresses.first())
+        .copied()
+}
+
 fn connect(server: &Server) -> std::io::Result<TcpStream> {
     let stream = TcpStream::connect_timeout(&server.address, Duration::from_secs(5))?;
     stream.set_nodelay(true)?;
@@ -275,7 +287,9 @@ enum Direction {
 
 /// Fill the network in one direction for `time`, and probe it at the same
 /// time. The speed comes from the second half of the time, after the
-/// connections have reached their speed.
+/// connections have reached their speed. When the server refuses each
+/// connection, no data arrived, so there is no speed and no probe of a busy
+/// network.
 fn phase(
     server: &Server,
     connections: usize,
@@ -315,17 +329,23 @@ fn phase(
     thread::sleep(time / 2);
     let (end_bytes, end) = (bytes.load(Ordering::Relaxed), Instant::now());
     stop.store(true, Ordering::Relaxed);
+    let mut refused = true;
     for worker in workers {
-        let _ = worker.join();
+        refused &= worker.join().unwrap_or(false);
     }
     let _ = prober.join();
+    if refused {
+        return (0.0, Vec::new());
+    }
 
-    let speed = parse::mbps(end_bytes - start_bytes, end - start);
+    // The bytes of a refused request go away again, so the count can fall.
+    let speed = parse::mbps(end_bytes.saturating_sub(start_bytes), end - start);
     let probes = probes.lock().map(|p| p.clone()).unwrap_or_default();
     (speed, probes)
 }
 
-fn download(server: &Server, stop: &AtomicBool, bytes: &AtomicU64) {
+/// Load data until `stop`. True when the server refused a request.
+fn download(server: &Server, stop: &AtomicBool, bytes: &AtomicU64) -> bool {
     let path = format!("/__down?bytes={DOWN_BYTES}");
     while !stop.load(Ordering::Relaxed) {
         let Ok(mut stream) = connect(server) else {
@@ -346,14 +366,17 @@ fn download(server: &Server, stop: &AtomicBool, bytes: &AtomicU64) {
                 Ok(200) => {}
                 // The server refuses the request, and it refuses the next
                 // one too. The speed of zero then says so.
-                Ok(_) => return,
+                Ok(_) => return true,
                 Err(_) => break,
             }
         }
     }
+    false
 }
 
-fn upload(server: &Server, stop: &AtomicBool, bytes: &AtomicU64) {
+/// Send data until `stop`. True when the server refused a request. The bytes
+/// of a request that the server refused, or that broke off, do not count.
+fn upload(server: &Server, stop: &AtomicBool, bytes: &AtomicU64) -> bool {
     let chunk = vec![0u8; 64 * 1024];
     while !stop.load(Ordering::Relaxed) {
         let Ok(mut stream) = connect(server) else {
@@ -379,12 +402,88 @@ fn upload(server: &Server, stop: &AtomicBool, bytes: &AtomicU64) {
                         left -= written as u64;
                     }
                     Err(e) if is_timeout(&e) => continue,
-                    Err(_) => break 'requests,
+                    // A server can refuse the request and close before it
+                    // has all the data. Its answer can still be there.
+                    Err(_) => {
+                        bytes.fetch_sub(UP_BYTES - left, Ordering::Relaxed);
+                        match read_response(&mut stream, stop, &mut |_| {}) {
+                            Ok(status) if status != 200 => return true,
+                            _ => break 'requests,
+                        }
+                    }
                 }
             }
-            if read_response(&mut stream, stop, &mut |_| {}).is_err() {
-                break;
+            match read_response(&mut stream, stop, &mut |_| {}) {
+                Ok(200) => {}
+                Ok(_) => {
+                    bytes.fetch_sub(UP_BYTES, Ordering::Relaxed);
+                    return true;
+                }
+                // The answer can be late on a slow link, so the bytes stay.
+                Err(_) => break,
             }
         }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server on this computer that reads each upload to its end, and
+    /// answers it with this status.
+    fn server(status: &'static str) -> Server {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                thread::spawn(move || {
+                    let (mut buffer, mut count) = (vec![0u8; 1 << 16], 0);
+                    while let Ok(read) = stream.read(&mut buffer) {
+                        if read == 0 {
+                            return;
+                        }
+                        count += read;
+                        if count >= UP_BYTES as usize {
+                            count = 0;
+                            let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
+                            let _ = stream.write_all(answer.as_bytes());
+                        }
+                    }
+                });
+            }
+        });
+        Server {
+            host: "x".to_owned(),
+            address,
+        }
+    }
+
+    #[test]
+    fn a_refused_upload_has_no_speed() {
+        let server = server("403 Forbidden");
+        let (speed, probes) = phase(&server, 2, Duration::from_secs(1), Direction::Up);
+        assert_eq!(speed, 0.0);
+        assert!(probes.is_empty());
+    }
+
+    #[test]
+    fn an_upload_that_the_server_takes_has_a_speed() {
+        let server = server("200 OK");
+        let (speed, _) = phase(&server, 2, Duration::from_secs(1), Direction::Up);
+        assert!(speed > 0.0);
+    }
+
+    #[test]
+    fn an_address_that_does_not_answer_is_skipped() {
+        let bind = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let open = bind();
+        let closed = bind().local_addr().unwrap();
+        let address = open.local_addr().unwrap();
+        assert_eq!(first_that_answers(&[closed, address]), Some(address));
+        assert_eq!(first_that_answers(&[closed]), Some(closed));
+        assert_eq!(first_that_answers(&[]), None);
     }
 }

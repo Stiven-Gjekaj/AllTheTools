@@ -13,10 +13,10 @@ pub fn read() -> Result<String> {
     host::powershell(
         r"$q = { param($c, $n) @(Get-CimInstance -Namespace $n -ClassName $c -ErrorAction SilentlyContinue) }
         ConvertTo-Json -Compress -Depth 3 -InputObject @{
-            static = @(& $q BatteryStaticData root/wmi | Select-Object DesignedCapacity, DeviceName, ManufactureName, SerialNumber)
-            full = @(& $q BatteryFullChargedCapacity root/wmi | Select-Object FullChargedCapacity)
-            cycles = @(& $q BatteryCycleCount root/wmi | Select-Object CycleCount)
-            status = @(& $q BatteryStatus root/wmi | Select-Object RemainingCapacity, Charging, Discharging, PowerOnline, Voltage)
+            static = @(& $q BatteryStaticData root/wmi | Select-Object InstanceName, DesignedCapacity, DeviceName, ManufactureName, SerialNumber)
+            full = @(& $q BatteryFullChargedCapacity root/wmi | Select-Object InstanceName, FullChargedCapacity)
+            cycles = @(& $q BatteryCycleCount root/wmi | Select-Object InstanceName, CycleCount)
+            status = @(& $q BatteryStatus root/wmi | Select-Object InstanceName, RemainingCapacity, Charging, Discharging, PowerOnline, Voltage)
             win32 = @(& $q Win32_Battery root/cimv2 | Select-Object EstimatedChargeRemaining, EstimatedRunTime, Name)
         }",
     )

@@ -66,6 +66,17 @@ fn plausible(kind: Kind, value: f64) -> bool {
     }
 }
 
+/// A value that a sensor of Linux can have. The driver of a chip gives an
+/// error for a sensor that it cannot read, so 0 degrees, a cold day and the
+/// line of -12 volts are real values here. No sensor is at the absolute zero.
+fn possible(kind: Kind, value: f64) -> bool {
+    match kind {
+        Kind::Temperature => value > -273.0 && value < 150.0,
+        Kind::Fan => (0.0..30000.0).contains(&value),
+        Kind::Voltage => value > -100.0 && value < 100.0,
+    }
+}
+
 /// One directory under /sys/class/hwmon on Linux: the files by name.
 pub type Hwmon = BTreeMap<String, String>;
 
@@ -79,7 +90,10 @@ pub fn linux(chips: &[Hwmon]) -> Vec<Reading> {
             .get("name")
             .map(|n| n.trim().to_owned())
             .unwrap_or_else(|| "hwmon".to_owned());
-        for (name, value) in files {
+        let mut names: Vec<&String> = files.keys().collect();
+        names.sort_by(|a, b| natural(a, b));
+        for name in names {
+            let value = &files[name];
             let Some(base) = name.strip_suffix("_input") else {
                 continue;
             };
@@ -102,9 +116,11 @@ pub fn linux(chips: &[Hwmon]) -> Vec<Reading> {
                 continue;
             };
             let value = raw / scale;
-            if !plausible(kind, value) {
+            if !possible(kind, value) {
                 continue;
             }
+            // A chip gives a limit of 0 when nobody has set the limit.
+            let limit = |suffix| number(suffix).filter(|v| *v != 0.0 && possible(kind, *v));
             let label = files
                 .get(&format!("{base}_label"))
                 .map(|l| l.trim().to_owned())
@@ -114,8 +130,8 @@ pub fn linux(chips: &[Hwmon]) -> Vec<Reading> {
                 label,
                 kind,
                 value,
-                high: number("max").filter(|v| plausible(kind, *v)),
-                critical: number("crit").filter(|v| plausible(kind, *v)),
+                high: limit("max"),
+                critical: limit("crit"),
             });
         }
     }
@@ -377,5 +393,33 @@ mod tests {
         assert_eq!(readings[0].label, "\\_TZ.THM0");
         assert_eq!(format!("{:.2}", readings[0].value), "48.05");
         assert!(windows("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn linux_keeps_a_value_of_zero_and_a_value_below_zero() {
+        let readings = linux(&[hwmon(&[
+            ("in5_input", "-11900"),
+            ("in5_max", "0"),
+            ("temp1_input", "0"),
+            ("temp1_max", "0"),
+            ("temp2_input", "-25000"),
+            ("temp3_input", "-273150"),
+            ("temp4_input", "65261850"),
+        ])]);
+        let values: Vec<f64> = readings.iter().map(|r| r.value).collect();
+        assert_eq!(values, [-11.9, 0.0, -25.0]);
+        assert!(readings.iter().all(|r| r.high.is_none()));
+    }
+
+    #[test]
+    fn linux_puts_the_sensors_in_the_order_of_their_numbers() {
+        let readings = linux(&[hwmon(&[
+            ("temp10_input", "30000"),
+            ("temp2_input", "30000"),
+            ("temp1_input", "30000"),
+            ("fan1_input", "900"),
+        ])]);
+        let labels: Vec<&str> = readings.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["fan1", "temp1", "temp2", "temp10"]);
     }
 }

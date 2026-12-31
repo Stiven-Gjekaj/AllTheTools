@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
-# Run each tool of att that reads and changes nothing, on the host that runs
-# this script.
+# Run the tools of att on the host that runs this script.
+#
+# Most steps only read. These steps do more, on each computer:
+# - netquality moves data to and from a server on the internet for some
+#   seconds.
+# - wifi scans for the networks near the computer.
+# - link sends one Wake-on-LAN packet, to the loopback address.
+# - awake holds the system awake, and the display, for one second.
+# - whoport and whoholds stop a process that this script starts.
+# - The steps for drives write only to image files in a temporary folder, and
+#   to the devices that back those files. On Linux they use sudo.
+# The steps for clip, notify, trash, flushdns and say change the session of a
+# person, so they run only in CI, where the variable CI has a value.
 #
 # A unit test never reaches the host file of a tool. This script does, so it
 # proves that each host file compiles, links, finds the host API and returns.
@@ -418,6 +429,7 @@ rm -rf "$probe_dir"
 # ddc lists the monitors that answer. A runner has none, and the tool says
 # so.
 step ddc list
+step ddc list --json
 
 # hexdump writes the dump of a file, and the reverse gives the same bytes.
 hex_dir="$(mktemp -d)"

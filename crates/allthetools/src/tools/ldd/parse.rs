@@ -7,6 +7,7 @@
 
 use anyhow::{Result, bail};
 use goblin::Object;
+use goblin::mach::load_command::CommandVariant;
 use goblin::mach::{Mach, SingleArch};
 
 /// The format and the machine of a binary.
@@ -23,6 +24,9 @@ pub struct Binary {
     pub kind: Kind,
     /// The names of the libraries, in the order that the binary gives them.
     pub needed: Vec<String>,
+    /// The names in `needed` that the binary can start without, from
+    /// LC_LOAD_WEAK_DYLIB of Mach-O.
+    pub weak: Vec<String>,
     /// The search paths of ELF DT_RPATH, or of Mach-O LC_RPATH.
     pub rpath: Vec<String>,
     /// The search paths of ELF DT_RUNPATH.
@@ -57,6 +61,7 @@ pub fn read(bytes: &[u8], prefer: Option<u32>) -> Result<Binary> {
                 machine: elf.header.e_machine,
             },
             needed: owned(&elf.libraries),
+            weak: Vec::new(),
             rpath: split_paths(&elf.rpaths),
             runpath: split_paths(&elf.runpaths),
             interpreter: elf.interpreter.map(str::to_owned),
@@ -84,6 +89,7 @@ pub fn read(bytes: &[u8], prefer: Option<u32>) -> Result<Binary> {
                 machine: pe.header.coff_header.machine,
             },
             needed: owned(&pe.libraries),
+            weak: Vec::new(),
             rpath: Vec::new(),
             runpath: Vec::new(),
             interpreter: None,
@@ -98,17 +104,35 @@ pub fn read(bytes: &[u8], prefer: Option<u32>) -> Result<Binary> {
 fn mach(macho: &goblin::mach::MachO<'_>) -> Binary {
     // goblin puts the binary itself first in the list: the word "self" for a
     // program, and the install name for a library.
-    let needed = macho
-        .libs
+    let needed = owned(macho.libs.get(1..).unwrap_or_default());
+    // goblin gives the names in the order of the load commands, and not the
+    // kind of each command. With another count of names, no name is weak.
+    let kinds: Vec<bool> = macho
+        .load_commands
         .iter()
-        .skip(1)
-        .map(|name| (*name).to_owned())
+        .filter_map(|command| match command.command {
+            CommandVariant::LoadWeakDylib(_) => Some(true),
+            CommandVariant::LoadDylib(_)
+            | CommandVariant::LoadUpwardDylib(_)
+            | CommandVariant::ReexportDylib(_)
+            | CommandVariant::LazyLoadDylib(_) => Some(false),
+            _ => None,
+        })
         .collect();
+    let weak = if kinds.len() == needed.len() {
+        std::iter::zip(&needed, kinds)
+            .filter(|(_, weak)| *weak)
+            .map(|(name, _)| name.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
     Binary {
         kind: Kind::MachO {
             cputype: macho.header.cputype,
         },
         needed,
+        weak,
         rpath: owned(&macho.rpaths),
         runpath: Vec::new(),
         interpreter: None,
@@ -146,6 +170,18 @@ pub fn elf_kind(head: &[u8]) -> Option<Kind> {
         u16::from_le_bytes([head[18], head[19]])
     };
     Some(Kind::Elf { is_64, machine })
+}
+
+/// The machine from the first bytes of a PE file, or `None` when the bytes
+/// are not PE.
+pub fn pe_machine(head: &[u8]) -> Option<u16> {
+    if head.get(..2)? != b"MZ" {
+        return None;
+    }
+    let at = head.get(0x3c..0x40)?;
+    let at = u32::from_le_bytes([at[0], at[1], at[2], at[3]]) as usize;
+    let header = head.get(at..at.checked_add(6)?)?;
+    (&header[..4] == b"PE\0\0").then(|| u16::from_le_bytes([header[4], header[5]]))
 }
 
 /// Read the directories of /etc/ld.so.conf, in order.
@@ -222,6 +258,47 @@ mod tests {
     #[test]
     fn mach_o_does_not_name_itself() {
         assert!(!this_test().needed.iter().any(|n| n == "self"));
+    }
+
+    /// A Mach-O program for Arm that holds only commands that load a library:
+    /// the number of each command, and the name of its library.
+    fn mach_o(libraries: &[(u32, &str)]) -> Vec<u8> {
+        let mut commands = Vec::new();
+        for (command, name) in libraries {
+            let mut text = name.as_bytes().to_vec();
+            text.resize((name.len() + 1).next_multiple_of(8), 0);
+            // The command, its size, the place of the name, a time, and two
+            // versions.
+            for word in [*command, 24 + text.len() as u32, 24, 0, 0, 0] {
+                commands.extend(word.to_le_bytes());
+            }
+            commands.extend(text);
+        }
+        let mut out = Vec::new();
+        let count = libraries.len() as u32;
+        // The magic number, the processor, a program, and the commands.
+        for word in [
+            0xfeed_facf,
+            0x0100_000c,
+            0,
+            2,
+            count,
+            commands.len() as u32,
+            0,
+            0,
+        ] {
+            out.extend(u32::to_le_bytes(word));
+        }
+        out.extend(commands);
+        out
+    }
+
+    #[test]
+    fn mach_o_says_which_libraries_are_weak() {
+        let bytes = mach_o(&[(0xc, "/a.dylib"), (0x8000_0018, "/b.dylib")]);
+        let binary = read(&bytes, None).unwrap();
+        assert_eq!(binary.needed, ["/a.dylib", "/b.dylib"]);
+        assert_eq!(binary.weak, ["/b.dylib"]);
     }
 
     #[test]
