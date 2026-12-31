@@ -240,3 +240,21 @@ fn the_kill_time_starts_with_a_signal_from_outside() {
     assert_eq!(status.code(), Some(137));
     assert!(becomes_free(server.port));
 }
+
+#[cfg(unix)]
+#[test]
+fn timeout_ends_a_command_that_is_stopped() {
+    // The trap is a handler, so the signal waits until the shell goes on.
+    let start = std::time::Instant::now();
+    let out = att(&[
+        "timeout",
+        "-k",
+        "10",
+        "0.5",
+        "sh",
+        "-c",
+        "trap 'exit 0' TERM; kill -s STOP $$; sleep 1",
+    ]);
+    assert_eq!(out.status.code(), Some(124));
+    assert!(start.elapsed() < Duration::from_secs(8));
+}

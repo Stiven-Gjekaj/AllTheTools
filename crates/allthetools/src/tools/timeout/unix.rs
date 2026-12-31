@@ -162,6 +162,11 @@ fn send(target: libc::pid_t, group: bool, signal: libc::c_int) {
     #[allow(unsafe_code)]
     unsafe {
         libc::kill(pid, signal);
+        // A stopped process gets the signal only when it goes on. The kill
+        // signal needs no help.
+        if signal != libc::SIGKILL {
+            libc::kill(pid, libc::SIGCONT);
+        }
     }
 }
 
