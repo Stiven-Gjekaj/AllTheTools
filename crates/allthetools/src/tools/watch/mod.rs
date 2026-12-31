@@ -104,12 +104,8 @@ pub fn run(args: Args) -> Result<i32> {
         } else {
             lines.clone()
         };
-        let title: Option<String> = (!args.no_title).then(|| {
-            screen::title(interval, &command, result.code)
-                .chars()
-                .take(cols)
-                .collect()
-        });
+        let title = (!args.no_title)
+            .then(|| screen::cut(&screen::title(interval, &command, result.code), cols));
         let frame = screen::frame(title.as_deref(), &marked);
         crate::out::bytes(frame.as_bytes());
         if crate::out::closed() {

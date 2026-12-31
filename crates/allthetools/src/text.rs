@@ -5,7 +5,7 @@
 
 /// True for a character that a terminal obeys and does not show: a control
 /// character, or a mark that turns the direction of the text.
-fn is_command(c: char) -> bool {
+pub fn is_command(c: char) -> bool {
     c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
