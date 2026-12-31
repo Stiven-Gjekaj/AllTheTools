@@ -6,6 +6,7 @@
 
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 
 use anyhow::{Context, Result, bail};
 
@@ -49,6 +50,19 @@ pub fn eject(plan: &Plan) -> Result<()> {
     // The kernel removes a drive that is in use with no error, so the list
     // must show that nothing uses it.
     parse::ready(plan, &disks::list()?)?;
+    // A container can hold a mount that the list does not show. The kernel
+    // gives a drive alone only when nothing holds it or a partition of it.
+    // The open reads nothing and writes nothing.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_EXCL | libc::O_CLOEXEC)
+        .open(&plan.disk.path)
+        .with_context(|| {
+            format!(
+                "{} is still in use, so the drive stays. Do not remove it",
+                plan.disk.path
+            )
+        })?;
     let delete = format!("/sys/block/{}/device/delete", plan.disk.id);
     std::fs::write(&delete, "1").with_context(|| format!("could not write {delete}"))?;
     Ok(())
