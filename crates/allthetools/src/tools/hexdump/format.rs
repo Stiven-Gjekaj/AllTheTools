@@ -53,11 +53,21 @@ fn limited<'a>(input: &'a mut dyn Read, limit: Option<u64>) -> Box<dyn Read + 'a
     }
 }
 
-fn byte_text(byte: u8, bits: bool, upper: bool) -> String {
-    match (bits, upper) {
-        (true, _) => format!("{byte:08b}"),
-        (false, true) => format!("{byte:02X}"),
-        (false, false) => format!("{byte:02x}"),
+/// Add the two hex digits of a byte to a line. A `format!` for each byte
+/// takes most of the time of a dump.
+fn push_hex(line: &mut String, byte: u8, upper: bool) {
+    let digits = if upper {
+        b"0123456789ABCDEF"
+    } else {
+        b"0123456789abcdef"
+    };
+    line.push(digits[usize::from(byte >> 4)] as char);
+    line.push(digits[usize::from(byte & 15)] as char);
+}
+
+fn push_bits(line: &mut String, byte: u8) {
+    for bit in (0..8).rev() {
+        line.push(if byte >> bit & 1 == 1 { '1' } else { '0' });
     }
 }
 
@@ -88,7 +98,11 @@ pub fn dump(input: &mut dyn Read, out: &mut dyn Write, options: &Options) -> io:
             if i > 0 && i % group == 0 {
                 hex.push(' ');
             }
-            hex.push_str(&byte_text(*byte, options.bits, options.upper));
+            if options.bits {
+                push_bits(&mut hex, *byte);
+            } else {
+                push_hex(&mut hex, *byte, options.upper);
+            }
         }
         let text: String = buffer[..n]
             .iter()
@@ -121,10 +135,10 @@ pub fn plain(input: &mut dyn Read, out: &mut dyn Write, options: &Options) -> io
         if n == 0 {
             break;
         }
-        let line: String = buffer[..n]
-            .iter()
-            .map(|b| byte_text(*b, false, options.upper))
-            .collect();
+        let mut line = String::with_capacity(2 * n);
+        for byte in &buffer[..n] {
+            push_hex(&mut line, *byte, options.upper);
+        }
         writeln!(out, "{line}")?;
         if n < cols {
             break;
@@ -174,17 +188,13 @@ pub fn include(
         if let Some(line) = pending.take() {
             writeln!(out, "{line},")?;
         }
-        let cells: Vec<String> = buffer[..n]
-            .iter()
-            .map(|b| {
-                if options.upper {
-                    format!("0X{b:02X}")
-                } else {
-                    format!("0x{b:02x}")
-                }
-            })
-            .collect();
-        pending = Some(format!("  {}", cells.join(", ")));
+        let mut line = String::with_capacity(6 * n);
+        for (i, byte) in buffer[..n].iter().enumerate() {
+            line.push_str(if i == 0 { "  " } else { ", " });
+            line.push_str(if options.upper { "0X" } else { "0x" });
+            push_hex(&mut line, *byte, options.upper);
+        }
+        pending = Some(line);
         total += n as u64;
         if n < cols {
             break;
