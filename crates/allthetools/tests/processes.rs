@@ -124,6 +124,9 @@ fn whoport_does_not_stop_a_client() {
     let out = att(&["whoport", &port, "--all", "--kill", "--yes"]);
     assert!(client.child.try_wait().expect("a state").is_none());
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+    // A client uses its port, and it does not listen there.
+    let out = att(&["whoport", &port]);
+    assert!(text(&out.stdout).contains(&format!("listens on port {port}")));
 }
 
 #[test]

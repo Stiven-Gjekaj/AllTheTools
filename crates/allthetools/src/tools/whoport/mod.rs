@@ -88,7 +88,8 @@ pub fn run(args: Args) -> Result<i32> {
         match args.ports.as_slice() {
             [] => println!("No process that this user can see listens on a port."),
             ports => println!(
-                "No process that this user can see uses port {}.",
+                "No process that this user can see {} port {}.",
+                if args.all { "uses" } else { "listens on" },
                 list(ports)
             ),
         }
