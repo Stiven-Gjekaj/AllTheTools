@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::disks::parse::unescape;
+use crate::disks::parse::linux::unescape;
 
 /// One mounted volume, with sizes in bytes.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]

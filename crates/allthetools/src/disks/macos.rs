@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 
-use super::parse::{self, Disk};
+use super::parse::{Disk, macos};
 use crate::host;
 
 fn diskutil(args: &[&str]) -> Result<Vec<u8>> {
@@ -13,12 +13,12 @@ fn diskutil(args: &[&str]) -> Result<Vec<u8>> {
 }
 
 pub fn list() -> Result<Vec<Disk>> {
-    let mut wholes = parse::mac_list(&diskutil(&["list", "-plist"])?)?;
+    let mut wholes = macos::mac_list(&diskutil(&["list", "-plist"])?)?;
     let mut infos = HashMap::new();
     for whole in &wholes {
-        // A disk can go away after the list. parse::mac leaves it out.
+        // A disk can go away after the list. macos::mac leaves it out.
         if let Ok(bytes) = diskutil(&["info", "-plist", &whole.id])
-            && let Ok(info) = parse::mac_info(&bytes)
+            && let Ok(info) = macos::mac_info(&bytes)
         {
             infos.insert(whole.id.clone(), info);
         }
@@ -32,13 +32,13 @@ pub fn list() -> Result<Vec<Disk>> {
         }
         for part in &mut whole.partitions {
             if let Ok(bytes) = diskutil(&["info", "-plist", &part.id])
-                && let Ok(info) = parse::mac_info(&bytes)
+                && let Ok(info) = macos::mac_info(&bytes)
                 && info.filesystem.is_some()
             {
                 part.filesystem = info.filesystem;
             }
         }
     }
-    let root = parse::mac_info(&diskutil(&["info", "-plist", "/"])?)?;
-    Ok(parse::mac(&wholes, &infos, &root))
+    let root = macos::mac_info(&diskutil(&["info", "-plist", "/"])?)?;
+    Ok(macos::mac(&wholes, &infos, &root))
 }

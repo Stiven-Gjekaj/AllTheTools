@@ -7,7 +7,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use super::parse::{self, Disk, LinuxHost, SysBlock, SysPartition};
+use super::parse::linux::{self, LinuxHost, SysBlock, SysPartition};
+use super::parse::{Disk, natural_cmp};
 
 const FILES: [&str; 9] = [
     "size",
@@ -67,7 +68,7 @@ pub fn list() -> Result<Vec<Disk>> {
                 }
             }
         }
-        partitions.sort_by(|a, b| parse::natural_cmp(&a.name, &b.name));
+        partitions.sort_by(|a, b| natural_cmp(&a.name, &b.name));
         blocks.push(SysBlock {
             name,
             link,
@@ -93,7 +94,7 @@ pub fn list() -> Result<Vec<Disk>> {
             .find(|devices| devices.iter().any(|d| d == name))
             .unwrap_or_default()
     };
-    Ok(parse::linux(
+    Ok(linux::linux(
         &blocks,
         &LinuxHost {
             mountinfo: &mountinfo,

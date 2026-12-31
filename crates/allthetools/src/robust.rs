@@ -250,7 +250,7 @@ fn line_parsers_take_any_text() {
         let _ = tools::notify::parse::gvariant_string(&text);
         let _ = tools::ldd::parse::ld_so_conf(&text, &mut |_| Vec::new());
         let _ = crate::time::duration(&text);
-        let _ = crate::disks::parse::linux_udev(&text);
+        let _ = crate::disks::parse::linux::linux_udev(&text);
     }
 }
 
@@ -334,7 +334,7 @@ fn json_parsers_take_any_json() {
         let _ = tools::battery::parse::windows(&text);
         let _ = tools::sensors::parse::windows(&text);
         let _ = tools::mount::parse::windows(&text, "x");
-        let _ = crate::disks::parse::windows(&text);
+        let _ = crate::disks::parse::windows::windows(&text);
     }
 }
 
@@ -349,8 +349,8 @@ fn plist_parsers_take_any_plist() {
         let _ = tools::edid::parse::from_ioreg(&bytes);
         let _ = tools::mount::parse::hdiutil(&bytes);
         let _ = tools::mount::parse::hdiutil_images(&bytes);
-        let _ = crate::disks::parse::mac_list(&bytes);
-        let _ = crate::disks::parse::mac_info(&bytes);
+        let _ = crate::disks::parse::macos::mac_list(&bytes);
+        let _ = crate::disks::parse::macos::mac_info(&bytes);
     }
 }
 
@@ -361,6 +361,6 @@ fn plist_parsers_take_any_bytes() {
         let bytes = c.bytes(300);
         let _ = tools::lsusb::parse::macos(&bytes);
         let _ = tools::battery::parse::macos(&bytes);
-        let _ = crate::disks::parse::mac_info(&bytes);
+        let _ = crate::disks::parse::macos::mac_info(&bytes);
     }
 }

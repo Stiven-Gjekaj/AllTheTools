@@ -3,7 +3,7 @@
 
 use anyhow::Result;
 
-use super::parse::{self, Disk};
+use super::parse::{Disk, windows};
 use crate::host;
 
 pub fn list() -> Result<Vec<Disk>> {
@@ -13,5 +13,5 @@ pub fn list() -> Result<Vec<Disk>> {
         $v = @(Get-Volume -ErrorAction SilentlyContinue | Select-Object DriveLetter, FileSystem, FileSystemLabel)
         ConvertTo-Json -Compress -Depth 3 -InputObject @{ disks = $d; partitions = $p; volumes = $v }",
     )?;
-    parse::windows(&json)
+    windows::windows(&json)
 }
