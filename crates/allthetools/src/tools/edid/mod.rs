@@ -59,11 +59,7 @@ pub fn run(args: Args) -> Result<i32> {
         if i > 0 {
             println!();
         }
-        let lines = parse::lines(display);
-        let width = lines.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
-        for (key, value) in &lines {
-            println!("{key:width$}  {value}");
-        }
+        crate::table::print_pairs(&parse::lines(display));
         if args.raw {
             println!();
             for chunk in display.edid.as_bytes().chunks(32) {

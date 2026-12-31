@@ -37,10 +37,6 @@ pub fn run(args: Args) -> Result<i32> {
         println!("{}", serde_json::to_string(&cpu)?);
         return Ok(0);
     }
-    let lines = cpu.lines();
-    let width = lines.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
-    for (key, value) in lines {
-        println!("{key:width$}  {value}");
-    }
+    crate::table::print_pairs(&cpu.lines());
     Ok(0)
 }

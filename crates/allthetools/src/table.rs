@@ -44,6 +44,15 @@ pub fn render(header: &[&str], rows: &[Vec<String>]) -> String {
     out
 }
 
+/// Print names and their values on the output stream, with the values in one
+/// column.
+pub fn print_pairs(pairs: &[(String, String)]) {
+    let width = pairs.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+    for (key, value) in pairs {
+        println!("{key:width$}  {value}");
+    }
+}
+
 /// Print a table on the output stream.
 pub fn print(header: &[&str], rows: &[Vec<String>]) {
     print!("{}", render(header, rows));

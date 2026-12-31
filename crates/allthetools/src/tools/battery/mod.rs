@@ -40,11 +40,7 @@ pub fn run(args: Args) -> Result<i32> {
         if i > 0 {
             println!();
         }
-        let lines = battery.lines();
-        let width = lines.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
-        for (key, value) in lines {
-            println!("{key:width$}  {value}");
-        }
+        crate::table::print_pairs(&battery.lines());
     }
     Ok(0)
 }

@@ -56,11 +56,7 @@ pub fn run(args: Args) -> Result<i32> {
     } else if args.since {
         println!("{}", parse::utc(up.boot));
     } else {
-        let lines = up.lines();
-        let width = lines.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
-        for (key, value) in lines {
-            println!("{key:width$}  {value}");
-        }
+        crate::table::print_pairs(&up.lines());
     }
     Ok(0)
 }
