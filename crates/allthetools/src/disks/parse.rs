@@ -447,9 +447,10 @@ impl<'a> LinuxTree<'a> {
     }
 }
 
-/// True for a device that the kernel made, such as a loop device.
+/// True for a device that the kernel made, such as a loop device. A real
+/// NVMe drive with more than one path is under /virtual/nvme-subsystem/.
 fn linux_virtual(link: &str) -> bool {
-    link.contains("/virtual/")
+    link.contains("/virtual/block/")
 }
 
 /// Make the list of drives of Linux.
@@ -1245,6 +1246,19 @@ Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
 
         assert!(disks[0].virtual_disk);
         assert!(disks[0].system);
+    }
+
+    #[test]
+    fn an_nvme_drive_with_more_than_one_path_is_a_real_drive() {
+        let mut block = drive("nvme0n1", "259:0", "259:1");
+        block.link = "../devices/virtual/nvme-subsystem/nvme-subsys0/nvme0n1".into();
+        let disks = linux(
+            &[block],
+            &host("29 1 259:1 / / rw - ext4 /dev/nvme0n1p1 rw\n"),
+        );
+        assert!(!disks[0].virtual_disk);
+        assert_eq!(disks[0].bus.as_deref(), Some("NVMe"));
+        assert!(disks[0].system && !disks[0].root_unknown);
     }
 
     #[test]
