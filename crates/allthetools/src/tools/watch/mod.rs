@@ -75,10 +75,7 @@ fn run_once(args: &Args) -> Result<Run> {
         .output()
         .with_context(|| format!("could not start `{}`", args.command[0]))?;
     Ok(Run {
-        text: screen::join(
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            &String::from_utf8_lossy(&out.stderr),
-        ),
+        text: screen::join(host::decode(&out.stdout), &host::decode(&out.stderr)),
         code: out.status.code(),
         exit: crate::host::exit_code(out.status),
     })

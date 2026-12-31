@@ -10,6 +10,11 @@ pub fn shell(line: &str) -> Command {
     command
 }
 
+/// The output of a command as text. macOS and Linux write UTF-8.
+pub fn decode(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 /// A terminal of macOS and Linux takes the control sequences as they are.
 pub fn prepare() {}
 
