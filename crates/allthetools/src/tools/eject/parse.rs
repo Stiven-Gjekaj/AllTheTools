@@ -6,6 +6,7 @@
 use anyhow::{Result, bail};
 
 use crate::disks::Disk;
+use crate::rawdev::guard;
 
 /// What the host file does to eject one drive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +39,12 @@ pub fn plan(disk: &Disk) -> Result<Plan> {
             disk.id
         );
     }
+    if let Some(by) = disk.held.first() {
+        bail!(
+            "{} is in use by {by}. Close it first, and try again",
+            disk.id
+        );
+    }
     let mounted = disk
         .mounted()
         .into_iter()
@@ -48,6 +55,20 @@ pub fn plan(disk: &Disk) -> Result<Plan> {
         disk: disk.clone(),
         mounted,
     })
+}
+
+/// Check, in a new list, that the drive is the same one and that nothing uses
+/// it any more. The host file calls this after it unmounts the volumes, and
+/// before it removes the drive.
+pub fn ready(chosen: &Plan, list: &[Disk]) -> Result<()> {
+    let Some(now) = list.iter().find(|d| d.id == chosen.disk.id) else {
+        bail!("{} is gone", chosen.disk.id);
+    };
+    guard::same(&chosen.disk, now)?;
+    if let Some((device, point)) = plan(now)?.mounted.first() {
+        bail!("{device} is still mounted at {point}, so the drive stays. Do not remove it");
+    }
+    Ok(())
 }
 
 /// The name of the drive for a person, as `disk4 (SanDisk Ultra, 62.5 GB)`.
@@ -145,6 +166,33 @@ mod tests {
         disk.root_unknown = true;
         let error = plan(&disk).unwrap_err().to_string();
         assert!(error.contains("cannot tell which drive"), "{error}");
+    }
+
+    #[test]
+    fn a_drive_that_another_device_uses_is_refused() {
+        let mut disk = stick();
+        disk.held = vec!["dm-3".to_owned()];
+        let error = plan(&disk).unwrap_err().to_string();
+        assert!(error.contains("in use by dm-3"), "{error}");
+    }
+
+    #[test]
+    fn a_drive_is_ready_only_when_no_mount_and_no_user_stays() {
+        let chosen = plan(&stick()).unwrap();
+        let error = ready(&chosen, &[stick()]).unwrap_err().to_string();
+        assert!(error.contains("/media/me/STICK"), "{error}");
+
+        let mut free = stick();
+        free.partitions[0].mount = None;
+        assert!(ready(&chosen, std::slice::from_ref(&free)).is_ok());
+        assert!(ready(&chosen, &[]).is_err(), "the drive is gone");
+
+        let mut held = free.clone();
+        held.held = vec!["dm-3".to_owned()];
+        assert!(ready(&chosen, &[held]).is_err());
+        let mut other = free;
+        other.size += 512;
+        assert!(ready(&chosen, &[other]).is_err(), "it is another drive");
     }
 
     #[test]

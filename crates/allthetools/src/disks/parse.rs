@@ -49,6 +49,10 @@ pub struct Disk {
     /// a part of another drive, and not a drive.
     #[serde(skip)]
     pub stores: Vec<String>,
+    /// The devices that use the drive or a partition of it, such as an open
+    /// encrypted volume, a RAID, or a pool of ZFS.
+    #[serde(skip)]
+    pub held: Vec<String>,
     /// A number that the host gives to each drive that it attaches, and
     /// never gives again. Linux 5.15 and later have it.
     #[serde(skip)]
@@ -539,6 +543,22 @@ pub fn linux(blocks: &[SysBlock], host: &LinuxHost<'_>) -> Vec<Disk> {
     let tree = LinuxTree::new(blocks, host);
     let (system_names, root_known) = tree.system();
     let udev = host.udev;
+    // Each pair is a device and what uses it.
+    let mut held: Vec<(String, String)> = blocks
+        .iter()
+        .flat_map(|b| {
+            (host.slaves)(&b.name)
+                .into_iter()
+                .map(|under| (under, b.name.clone()))
+        })
+        .collect();
+    if let Some(pool) = tree.mounts.iter().find(|m| m.kind == "zfs") {
+        held.extend(
+            tree.devices(pool)
+                .into_iter()
+                .map(|name| (name, "a pool of ZFS".to_owned())),
+        );
+    }
     let mounts: Vec<(Vec<String>, &str)> = tree
         .mounts
         .iter()
@@ -630,6 +650,11 @@ pub fn linux(blocks: &[SysBlock], host: &LinuxHost<'_>) -> Vec<Disk> {
             partitions,
             mounts: mounted,
             root_unknown: !root_known,
+            held: held
+                .iter()
+                .filter(|(under, _)| own(under))
+                .map(|(_, by)| by.clone())
+                .collect(),
             sequence: text(get("diskseq")),
             ..Disk::default()
         });
@@ -1160,6 +1185,8 @@ mod tests {
         );
         assert_eq!(system_ids(&disks), ["sda"]);
         assert!(!disks[1].root_unknown);
+        assert_eq!(disks[0].held, ["a pool of ZFS"]);
+        assert!(disks[1].held.is_empty());
     }
 
     #[test]
@@ -1349,6 +1376,8 @@ Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
 
         assert!(disks[0].virtual_disk);
         assert!(disks[0].system);
+        assert_eq!(nvme.held, ["dm-0"], "the open volume uses the drive");
+        assert!(stick.held.is_empty());
     }
 
     #[test]

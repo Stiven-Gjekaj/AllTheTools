@@ -33,6 +33,12 @@ pub fn check(target: &Target, force: bool) -> Result<()> {
             disk.id
         );
     }
+    if let Some(by) = disk.held.first() {
+        bail!(
+            "{} is in use by {by}. Close it first, and try again",
+            disk.id
+        );
+    }
     if let Some(store) = disk.stores.first() {
         bail!(
             "{} is an APFS container on {store}, and not a drive. Give the drive that holds {store}",
@@ -74,7 +80,7 @@ pub fn same(chosen: &Disk, now: &Disk) -> Result<()> {
         || parts(chosen) != parts(now)
     {
         bail!(
-            "{} is not the same drive as before, so nothing changed. Run the command again",
+            "{} is not the same drive as before, so att stops. Run the command again",
             chosen.id
         );
     }
@@ -200,7 +206,7 @@ mod tests {
         assert_eq!(again(&chosen, &[mounted.clone()]).unwrap(), mounted);
 
         assert!(again(&chosen, &[]).is_err(), "the drive is gone");
-        let changes: [fn(&mut Disk); 9] = [
+        let changes: [fn(&mut Disk); 10] = [
             |d| d.size = 128_000,
             |d| d.model = None,
             |d| d.serial = Some("4C53".to_owned()),
@@ -209,6 +215,7 @@ mod tests {
             |d| d.sequence = Some("13".to_owned()),
             |d| d.partitions.clear(),
             |d| d.system = true,
+            |d| d.held = vec!["dm-0".to_owned()],
             |d| d.read_only = true,
         ];
         for (at, change) in changes.iter().enumerate() {

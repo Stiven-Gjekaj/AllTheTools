@@ -9,14 +9,15 @@ use std::os::unix::ffi::OsStrExt;
 
 use anyhow::{Context, Result, bail};
 
-use super::parse::Plan;
-use crate::host;
+use super::parse::{self, Plan};
+use crate::{disks, host};
 
 pub fn eject(plan: &Plan) -> Result<()> {
     if host::on_path("udisksctl") {
         for (path, _) in &plan.mounted {
             host::output("udisksctl", &["unmount", "--block-device", path], None)?;
         }
+        parse::ready(plan, &disks::list()?)?;
         host::output(
             "udisksctl",
             &["power-off", "--block-device", &plan.disk.path],
@@ -45,6 +46,9 @@ pub fn eject(plan: &Plan) -> Result<()> {
     unsafe {
         libc::sync()
     };
+    // The kernel removes a drive that is in use with no error, so the list
+    // must show that nothing uses it.
+    parse::ready(plan, &disks::list()?)?;
     let delete = format!("/sys/block/{}/device/delete", plan.disk.id);
     std::fs::write(&delete, "1").with_context(|| format!("could not write {delete}"))?;
     Ok(())
