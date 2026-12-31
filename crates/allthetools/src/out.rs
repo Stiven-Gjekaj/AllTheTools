@@ -16,7 +16,7 @@
 //! default action again.
 
 use std::fmt::Arguments;
-use std::io::{Error, ErrorKind, Result, Write};
+use std::io::{Error, ErrorKind, IsTerminal, Result, Write};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -60,14 +60,24 @@ fn note(result: Result<()>) {
     }
 }
 
+/// Write text on a stream. A terminal gets no control character from a name
+/// inside the text. A pipe and a file get the text as it is.
+fn write(mut stream: impl Write + IsTerminal, text: Arguments<'_>) -> Result<()> {
+    if stream.is_terminal() {
+        stream.write_all(crate::text::clean_lines(&text.to_string()).as_bytes())
+    } else {
+        stream.write_fmt(text)
+    }
+}
+
 /// Write text on the output stream.
 pub fn output(text: Arguments<'_>) {
-    note(std::io::stdout().write_fmt(text));
+    note(write(std::io::stdout(), text));
 }
 
 /// Write text on the error stream. No place is left to report a failure.
 pub fn error(text: Arguments<'_>) {
-    let _ = std::io::stderr().write_fmt(text);
+    let _ = write(std::io::stderr(), text);
 }
 
 /// Write bytes on the output stream as they are, and at once.

@@ -24,6 +24,7 @@ pub mod size;
 #[cfg(target_os = "macos")]
 pub mod sysctl;
 pub mod table;
+pub mod text;
 pub mod time;
 pub mod tools;
 

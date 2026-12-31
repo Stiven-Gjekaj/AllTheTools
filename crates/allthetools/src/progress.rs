@@ -45,14 +45,18 @@ impl Progress {
         } else {
             done as f64 * 100.0 / total as f64
         };
-        eprint!(
+        // The carriage return is for the terminal, so this line does not go
+        // through the macros, which show it as `?`.
+        let mut stream = std::io::stderr();
+        let _ = write!(
+            stream,
             "\r{}: {percent:5.1}%  {} of {}  {}/s   ",
             self.what,
             crate::size::decimal(done),
             crate::size::decimal(total),
             crate::size::decimal((done as f64 / seconds) as u64)
         );
-        let _ = std::io::stderr().flush();
+        let _ = stream.flush();
         self.shown = true;
     }
 

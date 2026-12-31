@@ -6,11 +6,16 @@
 ///
 /// Two spaces separate the columns. The last column has no padding after
 /// it, so no line ends with a space. A row that is shorter than the header
-/// gets empty cells.
+/// gets empty cells. A cell stays on its line: `?` takes the place of a line
+/// feed and of each other control character.
 pub fn render(header: &[&str], rows: &[Vec<String>]) -> String {
     let columns = header.len();
+    let rows: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| row.iter().map(|cell| crate::text::clean(cell)).collect())
+        .collect();
     let mut widths: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
-    for row in rows {
+    for row in &rows {
         for (i, cell) in row.iter().enumerate().take(columns) {
             widths[i] = widths[i].max(cell.chars().count());
         }
@@ -18,7 +23,7 @@ pub fn render(header: &[&str], rows: &[Vec<String>]) -> String {
 
     let mut out = String::new();
     let header: Vec<String> = header.iter().map(|h| (*h).to_owned()).collect();
-    for row in std::iter::once(&header).chain(rows) {
+    for row in std::iter::once(&header).chain(&rows) {
         let mut line = String::new();
         for (i, width) in widths.iter().enumerate() {
             let cell = row.get(i).map(String::as_str).unwrap_or("");
@@ -66,6 +71,12 @@ mod tests {
     fn a_short_row_gets_empty_cells() {
         let text = render(&["A", "B"], &[row(&["only"])]);
         assert_eq!(text, "A     B\nonly\n");
+    }
+
+    #[test]
+    fn a_cell_cannot_break_its_row() {
+        let text = render(&["SSID", "X"], &[row(&["a\x1b]0;x\x07\nb", "1"])]);
+        assert_eq!(text, "SSID       X\na?]0;x??b  1\n");
     }
 
     #[test]
