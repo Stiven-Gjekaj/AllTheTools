@@ -96,6 +96,10 @@ fn text(value: Option<&str>) -> Option<String> {
 /// `/dev/rdisk4`, `2`, `PhysicalDrive2` and `\\.\PhysicalDrive2`. A name of a
 /// partition, or its mount point such as `/Volumes/STICK` or `E:`, gives the
 /// drive that holds it.
+///
+/// A mount point that is the same to the letter comes before one that
+/// differs in the case only. When more than one drive has the mount point,
+/// none is chosen, because a tool can erase the drive.
 pub fn select<'a>(disks: &'a [Disk], name: &str) -> Result<&'a Disk> {
     let name = name.trim();
     let bare = name
@@ -105,11 +109,15 @@ pub fn select<'a>(disks: &'a [Disk], name: &str) -> Result<&'a Disk> {
     let lower = bare.to_ascii_lowercase();
     let bare = lower.strip_prefix("physicaldrive").unwrap_or(&lower);
     let point = name.trim_end_matches(['/', '\\']);
-    let mounted_at = |disk: &Disk| {
-        disk.mounted().iter().any(|m| {
+    let mounted_at = |same: &dyn Fn(&str) -> bool| -> Vec<&Disk> {
+        let at = |m: &Mounted| {
             let m = m.point.trim_end_matches(['/', '\\']);
-            !m.is_empty() && m.eq_ignore_ascii_case(point)
-        })
+            !m.is_empty() && same(m)
+        };
+        disks
+            .iter()
+            .filter(|disk| disk.mounted().iter().any(at))
+            .collect()
     };
     let matches = |disk: &Disk| {
         disk.id.eq_ignore_ascii_case(bare)
@@ -121,13 +129,23 @@ pub fn select<'a>(disks: &'a [Disk], name: &str) -> Result<&'a Disk> {
                 .any(|p| p.id.eq_ignore_ascii_case(bare) || p.path.eq_ignore_ascii_case(name))
                 && !disk.partitions.iter().any(|p| p.id.parse::<u32>().is_ok())
     };
-    match disks
-        .iter()
-        .find(|d| matches(d))
-        .or_else(|| disks.iter().find(|d| mounted_at(d)))
-    {
-        Some(disk) => Ok(disk),
-        None => anyhow::bail!("no drive has the name `{name}`. `att lsblk` lists the drives"),
+    if let Some(disk) = disks.iter().find(|d| matches(d)) {
+        return Ok(disk);
+    }
+    let mut found = mounted_at(&|m| m == point);
+    if found.is_empty() {
+        found = mounted_at(&|m| m.eq_ignore_ascii_case(point));
+    }
+    match found[..] {
+        [disk] => Ok(disk),
+        [] => anyhow::bail!("no drive has the name `{name}`. `att lsblk` lists the drives"),
+        _ => {
+            let ids: Vec<&str> = found.iter().map(|d| d.id.as_str()).collect();
+            anyhow::bail!(
+                "`{name}` is the mount point of more than one drive: {}. Give the name of the drive",
+                ids.join(", ")
+            )
+        }
     }
 }
 
@@ -1321,6 +1339,28 @@ Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
             "one pass reads each escape one time"
         );
         assert_eq!(label("E:ID_FS_LABEL=PLAIN\n").as_deref(), Some("PLAIN"));
+    }
+
+    #[test]
+    fn select_takes_the_exact_mount_point_first() {
+        let disk = |id: &str, mount: &str| Disk {
+            id: id.to_owned(),
+            partitions: vec![Partition {
+                id: format!("{id}1"),
+                mount: Some(mount.to_owned()),
+                ..Partition::default()
+            }],
+            ..Disk::default()
+        };
+        let disks = [disk("sdb", "/mnt/Backup"), disk("sdc", "/mnt/backup")];
+        assert_eq!(select(&disks, "/mnt/backup").unwrap().id, "sdc");
+        assert_eq!(select(&disks, "/mnt/Backup/").unwrap().id, "sdb");
+        let error = select(&disks, "/mnt/BACKUP").unwrap_err().to_string();
+        assert!(error.contains("sdb, sdc"), "{error}");
+        assert_eq!(select(&disks[..1], "/mnt/BACKUP").unwrap().id, "sdb");
+
+        let twice = [disk("sdb", "/mnt/x"), disk("sdc", "/mnt/x")];
+        assert!(select(&twice, "/mnt/x").is_err());
     }
 
     #[test]
