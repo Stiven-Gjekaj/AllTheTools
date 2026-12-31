@@ -116,7 +116,12 @@ The checksum says that the file arrived whole:
 The attestation says that this file came out of this repository, from the
 commit that the tag names, through the release workflow:
 
-    gh attestation verify att-0.1.0-aarch64-apple-darwin --repo ZeroWarnings/AllTheTools
+    gh attestation verify att-<version>-aarch64-apple-darwin --repo ZeroWarnings/AllTheTools
+
+The releases up to 1.1.0 are from before the move of the repository to
+ZeroWarnings, and their attestation names the old owner:
+
+    gh attestation verify att-1.1.0-aarch64-apple-darwin --owner Stiven-Gjekaj --signer-repo Stiven-Gjekaj/AllTheTools
 
 | Asset | Host |
 | --- | --- |
