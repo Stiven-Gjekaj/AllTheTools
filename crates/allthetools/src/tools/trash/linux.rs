@@ -77,7 +77,22 @@ fn now() -> Stamp {
     }
 }
 
+/// The path with each link of its folders followed, and with its last part as
+/// it is. So the top of the volume is a folder of that volume, also when a
+/// link to another volume is in the path, and a link itself goes to the
+/// trash.
+fn real(path: &Path) -> Result<PathBuf> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        bail!("{} has no name", path.display());
+    };
+    let parent = parent
+        .canonicalize()
+        .with_context(|| format!("could not read {}", parent.display()))?;
+    Ok(parent.join(name))
+}
+
 pub fn trash(path: &Path) -> Result<()> {
+    let path = &real(path)?;
     let dev = fs::symlink_metadata(path)?.dev();
     let home = home_trash()?;
     let (trash, recorded) = if device(&home) == Some(dev) {
@@ -90,10 +105,11 @@ pub fn trash(path: &Path) -> Result<()> {
         let recorded = path.strip_prefix(&top).unwrap_or(path).to_path_buf();
         (top.join(format!(".Trash-{uid}")), recorded)
     };
-    if path.starts_with(&trash) {
+    make_dirs(&trash)?;
+    // The path has no link in it, so the trash must have none too.
+    if path.starts_with(trash.canonicalize()?) {
         bail!("it is in the trash already");
     }
-    make_dirs(&trash)?;
 
     let Some(name) = path.file_name() else {
         bail!("{} has no name", path.display());
@@ -120,6 +136,16 @@ pub fn trash(path: &Path) -> Result<()> {
         drop(file);
         if let Err(e) = fs::rename(path, &target) {
             let _ = fs::remove_file(&info);
+            // Two mounts of one volume, and two subvolumes of btrfs, do not
+            // move a file from one to the other.
+            if e.kind() == std::io::ErrorKind::CrossesDevices {
+                return Err(e).with_context(|| {
+                    format!(
+                        "{} is on another volume or subvolume, and a move there is a copy",
+                        trash.display()
+                    )
+                });
+            }
             return Err(e).context("the move failed");
         }
         return Ok(());
