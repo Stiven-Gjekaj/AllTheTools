@@ -35,6 +35,7 @@ pub fn read_cpu(dir: &Path) -> LinuxCpu {
     LinuxCpu {
         package: number("physical_package_id"),
         core: number("core_id"),
+        max_khz: text(&dir.join("cpufreq/cpuinfo_max_freq")).and_then(|s| s.parse().ok()),
         caches,
     }
 }
@@ -57,6 +58,5 @@ pub fn read(arch: &str) -> Result<Cpu> {
         .collect();
     dirs.sort();
     let cpus: Vec<LinuxCpu> = dirs.iter().map(|d| read_cpu(d)).collect();
-    let max_khz = text(&root.join("cpu0/cpufreq/cpuinfo_max_freq")).and_then(|s| s.parse().ok());
-    Ok(parse::linux(arch, &cpuinfo, &cpus, max_khz))
+    Ok(parse::linux(arch, &cpuinfo, &cpus))
 }
