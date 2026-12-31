@@ -262,14 +262,37 @@ pub fn linux_swaps(swaps: &str) -> Vec<String> {
 pub fn linux_udev(data: &str) -> (Option<String>, Option<String>) {
     let mut kind = None;
     let mut label = None;
+    let mut encoded = None;
     for line in data.lines() {
         if let Some(value) = line.strip_prefix("E:ID_FS_TYPE=") {
             kind = text(Some(value));
         } else if let Some(value) = line.strip_prefix("E:ID_FS_LABEL=") {
             label = text(Some(value));
+        } else if let Some(value) = line.strip_prefix("E:ID_FS_LABEL_ENC=") {
+            encoded = text(Some(&unescape_hex(value)));
         }
     }
-    (kind, label)
+    // The plain label has `_` for a space and for other characters.
+    (kind, encoded.or(label))
+}
+
+/// Undo the escapes of a name of udev, such as `\x20` for a space.
+fn unescape_hex(value: &str) -> String {
+    let digit = |b: u8| (b as char).to_digit(16).map(|n| n as u8);
+    let mut out = Vec::with_capacity(value.len());
+    let mut rest = value.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        if let [b'\\', b'x', a, b, tail @ ..] = rest
+            && let (Some(a), Some(b)) = (digit(*a), digit(*b))
+        {
+            out.push(a * 16 + b);
+            rest = tail;
+        } else {
+            out.push(first);
+            rest = after;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// What the Linux host file gives for the list, next to the block devices.
@@ -1283,6 +1306,21 @@ Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
         for name in ["cciss!c0d0", "/dev/cciss/c0d0", "/dev/cciss/c0d0p1"] {
             assert_eq!(select(&disks, name).unwrap().id, "cciss!c0d0", "{name}");
         }
+    }
+
+    #[test]
+    fn a_label_keeps_its_spaces() {
+        let label = |data: &str| linux_udev(data).1;
+        assert_eq!(
+            label("E:ID_FS_LABEL=MY_STICK\nE:ID_FS_LABEL_ENC=MY\\x20STICK\n").as_deref(),
+            Some("MY STICK")
+        );
+        assert_eq!(
+            label("E:ID_FS_LABEL_ENC=a\\x5cx20\\x2\nE:ID_FS_LABEL=a_x20\n").as_deref(),
+            Some("a\\x20\\x2"),
+            "one pass reads each escape one time"
+        );
+        assert_eq!(label("E:ID_FS_LABEL=PLAIN\n").as_deref(), Some("PLAIN"));
     }
 
     #[test]
