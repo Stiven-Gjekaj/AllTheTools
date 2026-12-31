@@ -254,6 +254,7 @@ fn probe() {
         "blocks_written",
         "not_restored",
         "bad",
+        "lost",
     ]);
 }
 

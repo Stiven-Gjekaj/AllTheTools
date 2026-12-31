@@ -64,12 +64,15 @@ pub struct Outcome {
     pub usable: u64,
     /// The blocks that the test wrote and wrote back.
     pub blocks_written: usize,
-    /// The blocks that did not read back their copy after the restore. Each
-    /// one is past the usable size, or it is a block that a read refused.
+    /// The blocks that did not read back their copy after the restore. They
+    /// lost the data of the person. The count leaves out the blocks past the
+    /// usable size of a fake drive, which have no data of their own.
     pub not_restored: usize,
     /// The offset in bytes of each block inside the usable size that refused
     /// a read or a write. It is a bad block, and not the sign of a fake.
     pub bad: Vec<u64>,
+    /// The offset in bytes of each block that `not_restored` counts.
+    pub lost: Vec<u64>,
 }
 
 impl Outcome {
@@ -79,7 +82,7 @@ impl Outcome {
 
     /// True when the test found no problem.
     pub fn good(&self) -> bool {
-        !self.fake() && self.bad.is_empty()
+        !self.fake() && self.bad.is_empty() && self.not_restored == 0
     }
 }
 
@@ -466,6 +469,7 @@ pub fn probe(
                 .range(..edge.blocks)
                 .map(|b| b * BLOCK)
                 .collect(),
+            lost: restored.lost,
         }),
         (found, flush) => {
             let (cause, flush) = match (found, flush) {
@@ -719,6 +723,8 @@ mod tests {
     enum Act {
         Obey,
         Refuse,
+        /// Say that it is done, and do nothing.
+        Pretend,
     }
 
     /// A drive in memory that fails as the test says. Each function gets
@@ -764,6 +770,7 @@ mod tests {
             match (self.on_write)(self.writes - 1, offset..offset + buffer.len() as u64) {
                 Act::Obey => self.inner.write_at(offset, buffer),
                 Act::Refuse => Err(io::Error::other("the write failed")),
+                Act::Pretend => Ok(()),
             }
         }
         fn sync(&mut self) -> io::Result<()> {
@@ -993,5 +1000,18 @@ mod tests {
         drive.on_write = Box::new(|_, _| Act::Refuse);
         let failure = probe(&mut drive, 1, &|| false, &mut |_| {}).unwrap_err();
         assert!(failure.lost.is_empty(), "{failure}");
+    }
+
+    #[test]
+    fn a_block_that_did_not_go_back_is_a_problem_and_has_a_name() {
+        // The drive takes the markers, and then it ignores each write.
+        let mut drive = Faulty::new(MIB);
+        drive.on_write = Box::new(|n, _| if n >= 256 { Act::Pretend } else { Act::Obey });
+        let before = drive.inner.data.clone();
+        let outcome = probe(&mut drive, 1, &|| false, &mut |_| {}).unwrap();
+        assert!(!outcome.fake(), "the drive kept each marker");
+        assert!(!outcome.good(), "the exit code is not 0");
+        assert_eq!(outcome.not_restored, 256);
+        assert_eq!(outcome.lost, changed(&before, &drive));
     }
 }

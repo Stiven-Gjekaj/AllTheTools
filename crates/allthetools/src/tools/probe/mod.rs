@@ -83,6 +83,10 @@ fn print(outcome: &algo::Outcome) {
             crate::size::grouped(bytes)
         )
     };
+    // The loss of data comes first, because the person must act on it.
+    if !outcome.lost.is_empty() {
+        println!("{}.", algo::describe_lost(&outcome.lost));
+    }
     println!("Announced size  {}", size(outcome.announced));
     println!("Usable size     {}", size(outcome.usable));
     if outcome.fake() {
@@ -110,10 +114,4 @@ fn print(outcome: &algo::Outcome) {
         "Restore         Wrote back {} blocks of 4096 bytes.",
         outcome.blocks_written
     );
-    if outcome.not_restored > 0 {
-        println!(
-            "                {} blocks inside the usable size did not read back their data.",
-            outcome.not_restored
-        );
-    }
 }
