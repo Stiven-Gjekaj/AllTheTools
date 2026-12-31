@@ -7,20 +7,26 @@
 /// A drive is sold in powers of ten, so a person recognises this number from
 /// the box.
 pub fn decimal(bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["kB", "MB", "GB", "TB", "PB", "EB"];
-    if bytes < 1000 {
-        return format!("{bytes} B");
+    scaled(bytes, 1000, ["kB", "MB", "GB", "TB", "PB", "EB"], " ")
+}
+
+/// A size in the largest unit that it fills, with one decimal. `units` are the
+/// names of each power of `base`, and `gap` goes before the name.
+pub fn scaled(bytes: u64, base: u32, units: [&str; 6], gap: &str) -> String {
+    if bytes < u64::from(base) {
+        return format!("{bytes}{gap}B");
     }
+    let base = f64::from(base);
     let mut value = bytes as f64;
     let mut unit = "B";
-    for next in UNITS {
-        if tenths(value) < 1000.0 {
+    for next in units {
+        if tenths(value) < base {
             break;
         }
-        value /= 1000.0;
+        value /= base;
         unit = next;
     }
-    format!("{value:.1} {unit}")
+    format!("{value:.1}{gap}{unit}")
 }
 
 /// The value as the text shows it, with one decimal. The next unit starts
@@ -32,20 +38,7 @@ fn tenths(value: f64) -> f64 {
 /// A size in powers of two, one decimal, as memory and a partition tool give
 /// it.
 pub fn binary(bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64;
-    let mut unit = "B";
-    for next in UNITS {
-        if tenths(value) < 1024.0 {
-            break;
-        }
-        value /= 1024.0;
-        unit = next;
-    }
-    format!("{value:.1} {unit}")
+    scaled(bytes, 1024, ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"], " ")
 }
 
 /// A count with a comma between each group of three digits.

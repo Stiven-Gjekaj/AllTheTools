@@ -53,22 +53,7 @@ pub fn run(args: Args) -> Result<i32> {
 /// A size in the short form of lsblk: powers of two, one decimal, one
 /// letter.
 pub fn short(bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["K", "M", "G", "T", "P", "E"];
-    if bytes < 1024 {
-        return format!("{bytes}B");
-    }
-    let mut value = bytes as f64;
-    let mut unit = "B";
-    for next in UNITS {
-        // The text has one decimal, so the next unit starts where the text
-        // reaches it, and no text says 1024.0K.
-        if (value * 10.0).round() / 10.0 < 1024.0 {
-            break;
-        }
-        value /= 1024.0;
-        unit = next;
-    }
-    format!("{value:.1}{unit}")
+    crate::size::scaled(bytes, 1024, ["K", "M", "G", "T", "P", "E"], "")
 }
 
 fn rows(disk: &Disk, drives_only: bool) -> Vec<Vec<String>> {
