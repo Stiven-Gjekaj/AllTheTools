@@ -65,6 +65,13 @@ fn the_server() {
     if std::env::var_os("ATT_TEST_SERVER").is_none() {
         return;
     }
+    // With an address, the process is a client and does not listen.
+    if let Ok(address) = std::env::var("ATT_TEST_CONNECT") {
+        let stream = std::net::TcpStream::connect(address).expect("a connection");
+        println!("port={}", stream.local_addr().expect("an address").port());
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
     let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
     println!("port={}", listener.local_addr().expect("an address").port());
     std::thread::sleep(Duration::from_secs(60));
@@ -104,4 +111,17 @@ fn whoport_says_when_a_server_did_not_stop() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
     assert!(!text(&out.stdout).contains("Stopped"));
     assert!(text(&out.stderr).contains("did not stop"));
+}
+
+#[test]
+fn whoport_does_not_stop_a_client() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let address = listener.local_addr().expect("an address").to_string();
+    let mut command = Command::new(this_binary());
+    command.args(SERVER).env("ATT_TEST_CONNECT", address);
+    let mut client = server(command);
+    let port = client.port.to_string();
+    let out = att(&["whoport", &port, "--all", "--kill", "--yes"]);
+    assert!(client.child.try_wait().expect("a state").is_none());
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
 }

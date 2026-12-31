@@ -27,7 +27,7 @@ mod windows;
 #[cfg(windows)]
 use windows as host;
 
-use parse::{Proto, Socket};
+use parse::{Proto, Socket, Target};
 
 /// Show which process listens on a port, or on each port.
 #[derive(Debug, clap::Args)]
@@ -155,24 +155,16 @@ fn print(sockets: &[Socket], all: bool) {
 
 /// Stop each process of the sockets one time, after the person says yes.
 fn kill(sockets: &[Socket], args: &Args) -> Result<i32> {
-    let mut targets: Vec<(u32, String, String)> = Vec::new();
-    for socket in sockets {
-        if let Some(pid) = socket.pid
-            && !targets.iter().any(|(p, _, _)| *p == pid)
-        {
-            let name = socket.process.clone().unwrap_or_else(|| "?".to_owned());
-            targets.push((pid, name, socket.local()));
-        }
-    }
+    let targets = parse::targets(sockets);
     if targets.is_empty() {
-        bail!("no process to stop that this user can see");
+        bail!("att can stop no process that listens there and that this user can see");
     }
     if !args.yes && !std::io::stdin().is_terminal() {
         bail!("the input is not a terminal, so att cannot ask. Add --yes to stop the processes");
     }
 
     let mut failed = false;
-    for (pid, name, local) in targets {
+    for Target { pid, name, local } in targets {
         if !args.yes {
             eprint!("Stop process {pid} ({name}), which uses {local}? Type yes to stop it: ");
             std::io::stderr().flush()?;

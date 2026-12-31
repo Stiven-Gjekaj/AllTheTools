@@ -46,6 +46,37 @@ impl Socket {
     }
 }
 
+/// A process to stop, and one port that it listens on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub pid: u32,
+    pub name: String,
+    pub local: String,
+}
+
+/// The processes that listen on the sockets, each one time.
+///
+/// The list for the person can also hold connected sockets. Their processes
+/// are not a target. The first process of the host is no target too: 0 on
+/// each host, and 1 on Linux and macOS, which holds the sockets that it
+/// opens for a service.
+pub fn targets(sockets: &[Socket]) -> Vec<Target> {
+    let mut out: Vec<Target> = Vec::new();
+    for socket in sockets.iter().filter(|s| s.listens()) {
+        if let Some(pid) = socket.pid
+            && pid > 1
+            && !out.iter().any(|t| t.pid == pid)
+        {
+            out.push(Target {
+                pid,
+                name: socket.process.clone().unwrap_or_else(|| "?".to_owned()),
+                local: socket.local(),
+            });
+        }
+    }
+    out
+}
+
 /// An address and a port, with brackets around an IPv6 address.
 pub fn join(address: &str, port: u16) -> String {
     if address.contains(':') {
@@ -303,6 +334,29 @@ mod tests {
         let sockets = linux(Proto::Tcp, TCP6);
         assert_eq!(sockets[0].0.local(), "[::1]:8080");
         assert_eq!(sockets[1].0.local(), "*:22");
+    }
+
+    fn socket(pid: u32, state: &str) -> Socket {
+        Socket {
+            address: "127.0.0.1".to_owned(),
+            port: 3000,
+            state: Some(state.to_owned()),
+            pid: Some(pid),
+            process: Some(format!("p{pid}")),
+            ..Socket::default()
+        }
+    }
+
+    #[test]
+    fn only_a_process_that_listens_is_a_target() {
+        let sockets = [
+            socket(1, "LISTEN"),
+            socket(20, "LISTEN"),
+            socket(20, "LISTEN"),
+            socket(30, "ESTABLISHED"),
+        ];
+        let pids: Vec<u32> = targets(&sockets).iter().map(|t| t.pid).collect();
+        assert_eq!(pids, [20]);
     }
 
     #[test]
