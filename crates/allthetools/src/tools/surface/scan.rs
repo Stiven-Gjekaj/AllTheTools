@@ -86,6 +86,19 @@ fn went_away(offset: u64, error: &io::Error, bad: u64) -> anyhow::Error {
     )
 }
 
+/// An empty report for the whole sectors of a drive, and the bytes of one
+/// chunk, also in whole sectors.
+fn start(drive: &dyn Blocks, options: &Options) -> (Report, usize) {
+    let sector = drive.sector();
+    let report = Report {
+        size: drive.size() / u64::from(sector) * u64::from(sector),
+        sector,
+        ..Report::default()
+    };
+    let sector = sector as usize;
+    (report, options.chunk / sector * sector)
+}
+
 /// Read each sector of the drive one time. A chunk that fails is read again
 /// sector by sector, so the report names each bad sector and not the chunk.
 pub fn read(
@@ -94,14 +107,8 @@ pub fn read(
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Report> {
     let started = Instant::now();
-    let sector = drive.sector();
-    let size = drive.size() / u64::from(sector) * u64::from(sector);
-    let chunk = options.chunk / sector as usize * sector as usize;
-    let mut report = Report {
-        size,
-        sector,
-        ..Report::default()
-    };
+    let (mut report, chunk) = start(drive, options);
+    let size = report.size;
     let mut buffer = Aligned::new(chunk);
     let mut good = None;
     let mut offset = 0;
@@ -181,15 +188,9 @@ pub fn write(
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Report> {
     let started = Instant::now();
-    let sector = drive.sector();
-    let size = drive.size() / u64::from(sector) * u64::from(sector);
-    let chunk = options.chunk / sector as usize * sector as usize;
-    let sector = sector as usize;
-    let mut report = Report {
-        size,
-        sector: sector as u32,
-        ..Report::default()
-    };
+    let (mut report, chunk) = start(drive, options);
+    let size = report.size;
+    let sector = report.sector as usize;
     let mut buffer = Aligned::new(chunk);
     let mut back = Aligned::new(chunk);
     // The parts that refused the write, in order, from start to end. A part
