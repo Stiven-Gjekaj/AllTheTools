@@ -82,6 +82,14 @@ fn number(text: &str) -> Result<u64> {
     })
 }
 
+/// Refuse a line that does not fit in the memory.
+fn cols(value: usize) -> Result<usize> {
+    if value > 65_536 {
+        bail!("{value} bytes on one line are too many. The most is 65536");
+    }
+    Ok(value)
+}
+
 fn from_stdin(input: Option<&str>) -> bool {
     matches!(input, None | Some("-"))
 }
@@ -121,7 +129,7 @@ fn forward(args: &Args) -> Result<()> {
         Box::new(BufReader::new(file))
     };
     let options = Options {
-        cols: args.cols.unwrap_or(if args.plain {
+        cols: args.cols.map(cols).transpose()?.unwrap_or(if args.plain {
             30
         } else if args.bits {
             6
@@ -208,7 +216,7 @@ fn revert(args: &Args) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::number;
+    use super::{cols, number};
 
     #[test]
     fn a_number_is_decimal_or_hex() {
@@ -217,5 +225,12 @@ mod tests {
         assert_eq!(number("0X1f").unwrap(), 31);
         assert!(number("ten").is_err());
         assert!(number("-1").is_err());
+    }
+
+    #[test]
+    fn a_line_has_a_limit() {
+        assert!(cols(65_536).is_ok());
+        assert!(cols(65_537).is_err());
+        assert!(cols(usize::MAX).is_err());
     }
 }

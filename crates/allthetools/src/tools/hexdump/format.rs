@@ -107,7 +107,9 @@ pub fn dump(input: &mut dyn Read, out: &mut dyn Write, options: &Options) -> io:
                 }
             })
             .collect();
-        writeln!(out, "{offset:08x}: {hex:width$}  {text}")?;
+        // A width of `format!` has 16 bits only, so the spaces are written here.
+        let space = " ".repeat(width - hex.len());
+        writeln!(out, "{offset:08x}: {hex}{space}  {text}")?;
         offset += n as u64;
         if n < cols {
             break;
@@ -563,5 +565,16 @@ mod tests {
         let empty = undump(&mut &text[..], &mut back).unwrap();
         assert_eq!(back.inner, b"AB");
         assert_eq!(empty, Empty { count: 2, first: 3 });
+    }
+
+    #[test]
+    fn a_very_long_line_has_its_space() {
+        let wide = Options {
+            cols: 30_000,
+            ..Options::default()
+        };
+        // The space for 30,000 bytes in groups of two, then two spaces.
+        let text = dumped(wide);
+        assert_eq!(text.find("  Hello"), Some(10 + 60_000 + 14_999));
     }
 }
