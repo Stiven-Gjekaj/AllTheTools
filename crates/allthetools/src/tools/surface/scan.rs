@@ -1,9 +1,9 @@
 //! The scans of `att surface`. Each one works on [`Blocks`], so a test gives
 //! it a drive in memory with bad sectors, and no test opens a real drive.
 
-use std::io;
 use std::time::{Duration, Instant};
 
+use anyhow::{Result, bail};
 use serde::Serialize;
 
 use crate::rawdev::{Aligned, Blocks};
@@ -11,6 +11,10 @@ use crate::rawdev::{Aligned, Blocks};
 /// The most bad sectors that the report names one by one. It counts the
 /// others.
 pub const NAMED: usize = 100;
+
+/// When a drive refuses each write of this many bytes at its start, the scan
+/// stops. A drive that became read-only would else take days.
+const REFUSED: u64 = 8 << 20;
 
 /// What a scan found.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -138,7 +142,7 @@ pub fn write(
     options: &Options,
     seed: u64,
     progress: &mut dyn FnMut(u64, u64),
-) -> io::Result<Report> {
+) -> Result<Report> {
     let started = Instant::now();
     let sector = drive.sector();
     let size = drive.size() / u64::from(sector) * u64::from(sector);
@@ -151,7 +155,9 @@ pub fn write(
     };
     let mut buffer = Aligned::new(chunk);
     let mut back = Aligned::new(chunk);
-    let mut failed_write: Vec<u64> = Vec::new();
+    // The parts that refused the write, in order, from start to end. A part
+    // and not each sector, because a drive can refuse millions of them.
+    let mut refused: Vec<std::ops::Range<u64>> = Vec::new();
 
     // The total is twice the size: one pass to write and one to read.
     let mut offset = 0;
@@ -163,16 +169,27 @@ pub fn write(
             for at in (0..len).step_by(sector) {
                 let place = offset + at as u64;
                 if drive.write_at(place, &buffer[at..at + sector]).is_err() {
-                    failed_write.push(place);
+                    let end = place + sector as u64;
+                    match refused.last_mut() {
+                        Some(last) if last.end == place => last.end = end,
+                        _ => refused.push(place..end),
+                    }
                 }
             }
         }
         note_slow(&mut report, offset, begin.elapsed(), options);
         offset += len as u64;
         progress(offset, size * 2);
+        if offset >= REFUSED && refused.first() == Some(&(0..offset)) {
+            bail!(
+                "the drive refused each write to its first {} bytes. It is read-only or broken",
+                crate::size::grouped(offset)
+            );
+        }
     }
     drive.sync()?;
 
+    let mut refused = refused.into_iter().peekable();
     let mut offset = 0;
     while offset < size {
         let len = span(size, offset, chunk);
@@ -187,7 +204,9 @@ pub fn write(
                 drive.read_at(place, &mut back[at..at + sector]).is_ok()
                     && back[at..at + sector] == buffer[at..at + sector]
             };
-            if !ok || failed_write.contains(&place) {
+            while refused.next_if(|part| part.end <= place).is_some() {}
+            let wrote = refused.peek().is_none_or(|part| place < part.start);
+            if !ok || !wrote {
                 report.bad_sector(place);
             }
         }
@@ -202,6 +221,8 @@ pub fn write(
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use super::*;
     use crate::rawdev::blocks::Memory;
 
@@ -271,6 +292,67 @@ mod tests {
         let report = write(&mut drive, &small(), 7, &mut |_, _| {}).unwrap();
         assert_eq!(report.bad_count, 0);
         assert_eq!(report.checked, 64 * 1024);
+    }
+
+    /// A drive of any size that keeps no data. Each read gives the pattern,
+    /// as if an earlier run wrote it, and it refuses the writes to one part.
+    struct Echo {
+        size: u64,
+        refused: std::ops::Range<u64>,
+        writes: u64,
+    }
+
+    impl Blocks for Echo {
+        fn size(&self) -> u64 {
+            self.size
+        }
+        fn sector(&self) -> u32 {
+            512
+        }
+        fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+            pattern(7, offset, buffer);
+            Ok(())
+        }
+        fn write_at(&mut self, offset: u64, buffer: &[u8]) -> io::Result<()> {
+            self.writes += 1;
+            let end = offset + buffer.len() as u64;
+            if offset < self.refused.end && end > self.refused.start {
+                return Err(io::Error::other("refused"));
+            }
+            Ok(())
+        }
+        fn sync(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_sector_that_refuses_the_write_is_bad_when_it_reads_back_right() {
+        let mut drive = Echo {
+            size: 64 * 1024,
+            refused: 3 * 512..20 * 512,
+            writes: 0,
+        };
+        let report = write(&mut drive, &small(), 7, &mut |_, _| {}).unwrap();
+        let expected: Vec<u64> = (3..20).map(|n| n * 512).collect();
+        assert_eq!(report.bad, expected);
+        assert_eq!(report.bad_count, 17);
+    }
+
+    #[test]
+    fn a_drive_that_refuses_each_write_stops_the_scan_early() {
+        let size = 1 << 40;
+        let mut drive = Echo {
+            size,
+            refused: 0..size,
+            writes: 0,
+        };
+        let error = write(&mut drive, &small(), 7, &mut |offset, _| {
+            assert!(offset <= 2 * REFUSED, "the scan goes on");
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("read-only"), "{error}");
+        assert!(drive.writes <= REFUSED / 512 * 2);
     }
 
     #[test]
