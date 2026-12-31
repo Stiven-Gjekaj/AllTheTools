@@ -14,6 +14,11 @@ pub trait Files {
     fn is_file(&self, path: &Path) -> bool;
     /// The first `len` bytes of a file, or `None` when it cannot be read.
     fn head(&self, path: &Path, len: usize) -> Option<Vec<u8>>;
+    /// True when the dyld shared cache of this Mac holds the library, and
+    /// `None` when there is no cache to ask, as on Linux and Windows.
+    fn in_cache(&self, _path: &Path) -> Option<bool> {
+        None
+    }
 }
 
 /// Where a library is.
@@ -127,7 +132,7 @@ fn elf(name: &str, loader: &Loader<'_>, host: &Host, files: &dyn Files) -> Found
 
 /// The rules of dyld: @rpath, @loader_path and @executable_path, then an
 /// absolute path. A system library that is not a file is in the shared
-/// cache.
+/// cache, when the cache holds it.
 fn mach(name: &str, loader: &Loader<'_>, files: &dyn Files) -> Found {
     let loader_dir = dir_of(loader.path);
     let exec_dir = dir_of(loader.main_path);
@@ -155,11 +160,17 @@ fn mach(name: &str, loader: &Loader<'_>, files: &dyn Files) -> Found {
     let path = PathBuf::from(expand(name));
     if files.is_file(&path) {
         Found::File(path)
-    } else if name.starts_with("/usr/lib/") || name.starts_with("/System/Library/") {
+    } else if system_folder(&path) && files.in_cache(&path) != Some(false) {
+        // With no cache to ask, the name is the only answer.
         Found::SharedCache
     } else {
         Found::NotFound
     }
+}
+
+/// True for a path in a folder whose libraries macOS keeps in the cache.
+fn system_folder(path: &Path) -> bool {
+    path.starts_with("/usr/lib") || path.starts_with("/System/Library")
 }
 
 /// The search of Windows for a program that is not packaged: an API set,
@@ -353,6 +364,31 @@ mod tests {
         );
         assert_eq!(found("/opt/homebrew/lib/libnone.dylib"), Found::NotFound);
         assert_eq!(found("@rpath/libnone.dylib"), Found::NotFound);
+    }
+
+    /// A Mac with these files, and with these libraries in its cache.
+    struct Mac(&'static [&'static str], &'static [&'static str]);
+
+    impl Files for Mac {
+        fn is_file(&self, path: &Path) -> bool {
+            self.0.iter().any(|p| Path::new(p) == path)
+        }
+        fn head(&self, _: &Path, _: usize) -> Option<Vec<u8>> {
+            None
+        }
+        fn in_cache(&self, path: &Path) -> Option<bool> {
+            Some(self.1.iter().any(|p| Path::new(p) == path))
+        }
+    }
+
+    #[test]
+    fn mach_o_system_library_that_the_cache_does_not_hold_is_not_found() {
+        let mac = Mac(&[], &["/usr/lib/libSystem.B.dylib"]);
+        let bin = binary(ARM64);
+        let path = PathBuf::from("/usr/local/bin/tool");
+        let found = |name| find(name, &loader(&bin, &path), &Host::default(), &mac);
+        assert_eq!(found("/usr/lib/libSystem.B.dylib"), Found::SharedCache);
+        assert_eq!(found("/usr/lib/libgone.dylib"), Found::NotFound);
     }
 
     #[test]

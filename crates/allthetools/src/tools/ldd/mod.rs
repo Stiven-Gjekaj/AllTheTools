@@ -125,7 +125,12 @@ fn print(report: &Report, many: bool, tree: bool) {
         };
         let place = match (entry.status, &entry.path) {
             ("found", Some(path)) => format!(" => {}", path.display()),
-            ("shared cache", _) => " (in the dyld shared cache)".to_owned(),
+            ("shared cache", _) if cfg!(target_os = "macos") => {
+                " (in the dyld shared cache)".to_owned()
+            }
+            ("shared cache", _) => {
+                " (a system library of macOS, which this host cannot check)".to_owned()
+            }
             ("API set", _) => " (API set, which Windows maps when the program starts)".to_owned(),
             _ => " => not found".to_owned(),
         };
@@ -279,6 +284,44 @@ impl Files for Disk {
         head.truncate(read);
         Some(head)
     }
+
+    #[cfg(target_os = "macos")]
+    fn in_cache(&self, path: &Path) -> Option<bool> {
+        // dyld gives the libraries of an iPad program under a second root.
+        let second = Path::new("/System/iOSSupport").join(path.strip_prefix("/").ok()?);
+        Some(cache_holds(path) || cache_holds(&second))
+    }
+}
+
+/// True when the shared cache of this Mac holds a library.
+///
+/// dyld has the question since macOS 11, so the function is looked up when
+/// the program runs. An older macOS keeps each library as a file, and then
+/// the cache holds nothing that the disk does not.
+#[cfg(target_os = "macos")]
+fn cache_holds(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: the name is a C string, and dlsym gives null for no symbol.
+    #[allow(unsafe_code)]
+    let symbol = unsafe {
+        libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"_dyld_shared_cache_contains_path".as_ptr(),
+        )
+    };
+    if symbol.is_null() {
+        return false;
+    }
+    // SAFETY: mach-o/dyld.h declares the function with this type, and the
+    // path is a C string that lives through the call.
+    #[allow(unsafe_code)]
+    unsafe {
+        let holds: extern "C" fn(*const std::ffi::c_char) -> bool = std::mem::transmute(symbol);
+        holds(path.as_ptr())
+    }
 }
 
 /// What the search needs to know about this computer. Each host fills only
@@ -366,6 +409,21 @@ fn wildcard(pattern: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::wildcard;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_shared_cache_answers_for_each_library() {
+        use super::Files;
+        use std::path::Path;
+        let holds = |path| super::Disk.in_cache(Path::new(path));
+        assert_eq!(holds("/usr/lib/libSystem.B.dylib"), Some(true));
+        assert_eq!(
+            holds("/System/Library/Frameworks/Foundation.framework/Foundation"),
+            Some(true),
+            "the short name of a framework"
+        );
+        assert_eq!(holds("/usr/lib/libattgone.dylib"), Some(false));
+    }
 
     #[test]
     fn wildcard_matches_like_a_shell() {
