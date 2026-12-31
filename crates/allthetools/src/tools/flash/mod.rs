@@ -71,6 +71,17 @@ fn mounts(target: &Target) -> Vec<PathBuf> {
     }
 }
 
+/// Refuse a target that att must not write to, and an image that is on the
+/// target. The drive comes first: on Linux and macOS each path is below `/`,
+/// so each image looks as if it is on the system drive.
+fn check(image: &Path, target: &Target, force: bool) -> Result<()> {
+    guard::check(target, force)?;
+    if copy::inside(image, &mounts(target)) {
+        bail!("the image is on the target. The write would overwrite it while it is read");
+    }
+    Ok(())
+}
+
 /// Refuse an image that is larger than the target. A file takes whole
 /// sectors only, as a drive does, so the last bytes of it can stay free.
 fn fits(size: u64, target: &Target) -> Result<()> {
@@ -120,10 +131,7 @@ pub fn run(args: Args) -> Result<i32> {
     }
 
     let target = rawdev::find(&args.target)?;
-    if copy::inside(&image_path, &mounts(&target)) {
-        bail!("the image is on the target. The write would overwrite it while it is read");
-    }
-    guard::check(&target, args.force)?;
+    check(&image_path, &target, args.force)?;
     fits(size, &target)?;
     guard::ask(
         &target,
@@ -199,6 +207,38 @@ pub fn run(args: Args) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::disks::{Disk, Partition};
+
+    /// A removable drive with one volume at this mount point.
+    fn drive(mount: &Path, system: bool) -> Target {
+        Target::Drive(Box::new(Disk {
+            id: "sdx".to_owned(),
+            removable: true,
+            system,
+            partitions: vec![Partition {
+                mount: Some(mount.to_string_lossy().into_owned()),
+                ..Partition::default()
+            }],
+            ..Disk::default()
+        }))
+    }
+
+    #[test]
+    fn the_system_drive_is_refused_as_the_system_drive() {
+        let root = Path::new("/");
+        let image = root.join("media").join("other").join("a.img");
+        let error = check(&image, &drive(root, true), true).unwrap_err();
+        assert!(error.to_string().contains("running system"), "{error}");
+    }
+
+    #[test]
+    fn an_image_on_the_target_is_refused() {
+        let root = Path::new("/no such folder");
+        let target = drive(root, false);
+        let error = check(&root.join("a.img"), &target, true).unwrap_err();
+        assert!(error.to_string().contains("on the target"), "{error}");
+        assert!(check(Path::new("/other/a.img"), &target, true).is_ok());
+    }
 
     #[test]
     fn a_file_that_is_too_small_is_named_with_its_two_sizes() {
