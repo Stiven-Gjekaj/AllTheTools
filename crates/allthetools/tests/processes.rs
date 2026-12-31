@@ -258,3 +258,12 @@ fn timeout_ends_a_command_that_is_stopped() {
     assert_eq!(out.status.code(), Some(124));
     assert!(start.elapsed() < Duration::from_secs(8));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_kill_time_of_zero_sends_no_kill() {
+    let script = "trap 'sleep 0.3; echo cleaned; exit 3' TERM; while :; do sleep 0.1; done";
+    let out = att(&["timeout", "-k", "0", "0.5", "sh", "-c", script]);
+    assert_eq!(out.status.code(), Some(124));
+    assert_eq!(text(&out.stdout), "cleaned\n");
+}

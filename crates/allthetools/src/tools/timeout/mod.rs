@@ -26,7 +26,7 @@ pub struct Args {
     pub signal: String,
 
     /// Send KILL when the command still runs this long after the first
-    /// signal.
+    /// signal. Zero sends no KILL.
     #[arg(short = 'k', long, value_name = "TIME")]
     pub kill_after: Option<String>,
 
@@ -105,7 +105,8 @@ fn make_plan(args: &Args) -> Result<Plan> {
     Ok(Plan {
         limit: (!limit.is_zero()).then_some(limit),
         signal: parse::signal(&args.signal)?,
-        kill_after,
+        // Zero turns this off, as it does for the main time.
+        kill_after: kill_after.filter(|time| !time.is_zero()),
         foreground: args.foreground,
     })
 }
