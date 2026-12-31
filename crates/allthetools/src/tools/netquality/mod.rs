@@ -287,9 +287,9 @@ enum Direction {
 
 /// Fill the network in one direction for `time`, and probe it at the same
 /// time. The speed comes from the second half of the time, after the
-/// connections have reached their speed. When the server refuses each
-/// connection, no data arrived, so there is no speed and no probe of a busy
-/// network.
+/// connections have reached their speed. When the server takes no request of
+/// any connection, no data arrived, so there is no speed and no probe of a
+/// busy network.
 fn phase(
     server: &Server,
     connections: usize,
@@ -344,9 +344,11 @@ fn phase(
     (speed, probes)
 }
 
-/// Load data until `stop`. True when the server refused a request.
+/// Load data until `stop`. True when the server took no request and refused
+/// one.
 fn download(server: &Server, stop: &AtomicBool, bytes: &AtomicU64) -> bool {
     let path = format!("/__down?bytes={DOWN_BYTES}");
+    let mut taken = false;
     while !stop.load(Ordering::Relaxed) {
         let Ok(mut stream) = connect(server) else {
             thread::sleep(Duration::from_millis(200));
@@ -363,10 +365,10 @@ fn download(server: &Server, stop: &AtomicBool, bytes: &AtomicU64) -> bool {
                 bytes.fetch_add(n as u64, Ordering::Relaxed);
             };
             match read_response(&mut stream, stop, &mut count) {
-                Ok(200) => {}
+                Ok(200) => taken = true,
                 // The server refuses the request, and it refuses the next
-                // one too. The speed of zero then says so.
-                Ok(_) => return true,
+                // one too. With no request before it, a speed of zero says so.
+                Ok(_) => return !taken,
                 Err(_) => break,
             }
         }
@@ -374,10 +376,12 @@ fn download(server: &Server, stop: &AtomicBool, bytes: &AtomicU64) -> bool {
     false
 }
 
-/// Send data until `stop`. True when the server refused a request. The bytes
-/// of a request that the server refused, or that broke off, do not count.
+/// Send data until `stop`. True when the server took no request and refused
+/// one. The bytes of a request that the server refused, or that broke off, do
+/// not count.
 fn upload(server: &Server, stop: &AtomicBool, bytes: &AtomicU64) -> bool {
     let chunk = vec![0u8; 64 * 1024];
+    let mut taken = false;
     while !stop.load(Ordering::Relaxed) {
         let Ok(mut stream) = connect(server) else {
             thread::sleep(Duration::from_millis(200));
@@ -407,17 +411,17 @@ fn upload(server: &Server, stop: &AtomicBool, bytes: &AtomicU64) -> bool {
                     Err(_) => {
                         bytes.fetch_sub(UP_BYTES - left, Ordering::Relaxed);
                         match read_response(&mut stream, stop, &mut |_| {}) {
-                            Ok(status) if status != 200 => return true,
+                            Ok(status) if status != 200 => return !taken,
                             _ => break 'requests,
                         }
                     }
                 }
             }
             match read_response(&mut stream, stop, &mut |_| {}) {
-                Ok(200) => {}
+                Ok(200) => taken = true,
                 Ok(_) => {
                     bytes.fetch_sub(UP_BYTES, Ordering::Relaxed);
-                    return true;
+                    return !taken;
                 }
                 // The answer can be late on a slow link, so the bytes stay.
                 Err(_) => break,
@@ -432,15 +436,16 @@ mod tests {
     use super::*;
 
     /// A server on this computer that reads each upload to its end, and
-    /// answers it with this status.
-    fn server(status: &'static str) -> Server {
+    /// answers it with this status. It takes the first uploads of each
+    /// connection.
+    fn server(taken: usize, status: &'static str) -> Server {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 thread::spawn(move || {
-                    let (mut buffer, mut count) = (vec![0u8; 1 << 16], 0);
+                    let (mut buffer, mut count, mut answers) = (vec![0u8; 1 << 16], 0, 0);
                     while let Ok(read) = stream.read(&mut buffer) {
                         if read == 0 {
                             return;
@@ -448,6 +453,8 @@ mod tests {
                         count += read;
                         if count >= UP_BYTES as usize {
                             count = 0;
+                            let status = if answers < taken { "200 OK" } else { status };
+                            answers += 1;
                             let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
                             let _ = stream.write_all(answer.as_bytes());
                         }
@@ -463,7 +470,7 @@ mod tests {
 
     #[test]
     fn a_refused_upload_has_no_speed() {
-        let server = server("403 Forbidden");
+        let server = server(0, "403 Forbidden");
         let (speed, probes) = phase(&server, 2, Duration::from_secs(1), Direction::Up);
         assert_eq!(speed, 0.0);
         assert!(probes.is_empty());
@@ -471,9 +478,19 @@ mod tests {
 
     #[test]
     fn an_upload_that_the_server_takes_has_a_speed() {
-        let server = server("200 OK");
+        let server = server(0, "200 OK");
         let (speed, _) = phase(&server, 2, Duration::from_secs(1), Direction::Up);
         assert!(speed > 0.0);
+    }
+
+    // A server can take some requests, and then refuse the next ones because
+    // they are too many. The data of the first requests did arrive.
+    #[test]
+    fn a_later_refusal_keeps_the_data_that_the_server_took() {
+        let server = server(2, "429 Too Many Requests");
+        let (stop, bytes) = (AtomicBool::new(false), AtomicU64::new(0));
+        assert!(!upload(&server, &stop, &bytes));
+        assert_eq!(bytes.load(Ordering::Relaxed), 2 * UP_BYTES);
     }
 
     #[test]
