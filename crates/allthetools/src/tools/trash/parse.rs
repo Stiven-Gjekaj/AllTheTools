@@ -58,6 +58,25 @@ pub fn candidate(name: &str, attempt: u32) -> String {
     }
 }
 
+/// True when the text of a path names a folder by its place and not by its
+/// name: `.`, `..`, the root, or the root of a drive on Windows. A person who
+/// writes `att trash .*` does not want the folder above in the trash.
+/// `Path::components` hides a last `.`, so this looks at the bytes.
+pub fn no_name(path: &[u8], windows: bool) -> bool {
+    let slash = |b: &u8| *b == b'/' || (windows && *b == b'\\');
+    let Some(end) = path.iter().rposition(|b| !slash(b)) else {
+        return true;
+    };
+    // `C:..` is a path of Windows too.
+    let last = path[..=end]
+        .rsplit(|b| slash(b) || (windows && *b == b':'))
+        .next()
+        .unwrap_or_default();
+    // Windows removes a space at the end of a name.
+    let last = if windows { last.trim_ascii_end() } else { last };
+    matches!(last, b"" | b"." | b"..")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +112,24 @@ mod tests {
         assert_eq!(candidate("archive.tar.gz", 3), "archive.tar.3.gz");
         assert_eq!(candidate("README", 2), "README.2");
         assert_eq!(candidate(".bashrc", 2), ".bashrc.2");
+    }
+
+    #[test]
+    fn a_path_with_no_name_of_its_own_is_found() {
+        for path in [".", "..", "./", "a/..", "a/../", "a/.", "a//.//", "/", "//"] {
+            assert!(no_name(path.as_bytes(), false), "{path}");
+            assert!(no_name(path.as_bytes(), true), "{path}");
+        }
+        for path in [r"a\..", r"..\", r"C:\", "C:", "C:..", r"C:\a\.", ".. "] {
+            assert!(no_name(path.as_bytes(), true), "{path}");
+        }
+        for path in ["a", ".bashrc", "../a", "./a/", "...a", "a..", "..a", "/tmp"] {
+            assert!(!no_name(path.as_bytes(), false), "{path}");
+            assert!(!no_name(path.as_bytes(), true), "{path}");
+        }
+        // On Linux and macOS these are characters of a name.
+        for path in [r"a\..", "C:", ".. "] {
+            assert!(!no_name(path.as_bytes(), false), "{path}");
+        }
     }
 }
