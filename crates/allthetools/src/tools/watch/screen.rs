@@ -100,6 +100,16 @@ pub fn cut(line: &str, cols: usize) -> String {
         .collect()
 }
 
+/// The output stream, then the error stream on a line of its own.
+pub fn join(output: String, errors: &str) -> String {
+    let mut text = output;
+    if !text.is_empty() && !text.ends_with('\n') && !errors.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(errors);
+    text
+}
+
 /// The lines of the output that fit in `rows` lines of `cols` columns. A
 /// longer line is cut, and the lines past the last row are dropped, as
 /// `watch` does.
@@ -197,6 +207,14 @@ mod tests {
             ["\u{65e5}\u{672c}"]
         );
         assert_eq!(fit("\u{65e5}\tx\n", 1, 9), ["\u{65e5}      x"]);
+    }
+
+    #[test]
+    fn the_error_stream_starts_on_its_own_line() {
+        assert_eq!(join("50 %".to_owned(), "failed\n"), "50 %\nfailed\n");
+        assert_eq!(join("a\n".to_owned(), "b"), "a\nb");
+        assert_eq!(join(String::new(), "b"), "b");
+        assert_eq!(join("a".to_owned(), ""), "a");
     }
 
     #[test]

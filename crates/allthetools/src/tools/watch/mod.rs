@@ -72,10 +72,11 @@ fn run_once(args: &Args) -> Result<Run> {
         .stdin(std::process::Stdio::null())
         .output()
         .with_context(|| format!("could not start `{}`", args.command[0]))?;
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
     Ok(Run {
-        text,
+        text: screen::join(
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            &String::from_utf8_lossy(&out.stderr),
+        ),
         code: out.status.code(),
     })
 }
