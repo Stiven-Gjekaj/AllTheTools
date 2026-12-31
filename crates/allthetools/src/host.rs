@@ -169,6 +169,26 @@ pub fn powershell(script: &str) -> Result<String> {
     )
 }
 
+/// Run a PowerShell script on Windows with values in its environment, and give
+/// its output as text. `failed` starts the error of a script that fails.
+///
+/// The text of a person goes into a variable and not into the script, so no
+/// quote in it can end a string of the script.
+#[cfg(windows)]
+pub fn powershell_with(script: &str, values: &[(&str, &str)], failed: &str) -> Result<String> {
+    let script = format!("$ErrorActionPreference = 'Stop'; {script}");
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .envs(values.iter().copied())
+        .stdin(Stdio::null())
+        .output()
+        .context("could not start PowerShell")?;
+    if !out.status.success() {
+        bail!("{failed}: {}", reason(&out.stderr));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
