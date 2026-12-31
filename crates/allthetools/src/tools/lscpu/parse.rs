@@ -134,7 +134,7 @@ pub fn sysfs_size(text: &str) -> Option<u64> {
         'G' => (&text[..text.len() - 1], 1024 * 1024 * 1024),
         _ => (text, 1),
     };
-    Some(number.parse::<u64>().ok()? * scale)
+    number.parse::<u64>().ok()?.checked_mul(scale)
 }
 
 /// One logical processor of Linux, from /sys/devices/system/cpu.
@@ -547,6 +547,7 @@ flags\t\t: fpu vme sse sse2 avx2
         assert_eq!(sysfs_size("8M\n"), Some(8 << 20));
         assert_eq!(sysfs_size("512"), Some(512));
         assert_eq!(sysfs_size("x"), None);
+        assert_eq!(sysfs_size("18446744073709551615K"), None);
     }
 
     /// A record of a core: relation 0, its size, flags, class, 20 bytes,
