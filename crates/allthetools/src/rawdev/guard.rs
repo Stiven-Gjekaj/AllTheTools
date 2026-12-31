@@ -93,12 +93,12 @@ mod tests {
     use crate::disks::Disk;
 
     fn drive(system: bool, removable: bool) -> Target {
-        Target::Drive(Disk {
+        Target::Drive(Box::new(Disk {
             id: "sdb".to_owned(),
             system,
             removable,
             ..Disk::default()
-        })
+        }))
     }
 
     #[test]

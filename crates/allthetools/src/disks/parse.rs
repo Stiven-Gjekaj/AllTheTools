@@ -32,7 +32,43 @@ pub struct Disk {
     /// The drive is a file or a container that the host made, and not a
     /// device.
     pub virtual_disk: bool,
+    /// The file system on the whole drive, when it has no partition table.
+    pub filesystem: Option<String>,
+    pub label: Option<String>,
+    pub mount: Option<String>,
     pub partitions: Vec<Partition>,
+    /// Each mount of the drive and of its partitions, the oldest first. The
+    /// `mount` fields show only the first mount of each device.
+    #[serde(skip)]
+    pub mounts: Vec<Mounted>,
+}
+
+/// One mount of a device.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Mounted {
+    /// The path of the device, such as `/dev/sdb1`.
+    pub device: String,
+    pub point: String,
+}
+
+impl Disk {
+    /// Each mount of the drive and of its partitions, the oldest first. A
+    /// host that gives only one mount for each device fills the `mount`
+    /// fields only, and those are the answer then.
+    pub fn mounted(&self) -> Vec<Mounted> {
+        if !self.mounts.is_empty() {
+            return self.mounts.clone();
+        }
+        std::iter::once((&self.path, &self.mount))
+            .chain(self.partitions.iter().map(|p| (&p.path, &p.mount)))
+            .filter_map(|(device, point)| {
+                Some(Mounted {
+                    device: device.clone(),
+                    point: point.clone()?,
+                })
+            })
+            .collect()
+    }
 }
 
 /// One partition or volume of a drive.
@@ -66,11 +102,9 @@ pub fn select<'a>(disks: &'a [Disk], name: &str) -> Result<&'a Disk> {
     let bare = lower.strip_prefix("physicaldrive").unwrap_or(&lower);
     let point = name.trim_end_matches(['/', '\\']);
     let mounted_at = |disk: &Disk| {
-        disk.partitions.iter().any(|p| {
-            p.mount.as_deref().is_some_and(|m| {
-                let m = m.trim_end_matches(['/', '\\']);
-                !m.is_empty() && m.eq_ignore_ascii_case(point)
-            })
+        disk.mounted().iter().any(|m| {
+            let m = m.point.trim_end_matches(['/', '\\']);
+            !m.is_empty() && m.eq_ignore_ascii_case(point)
         })
     };
     let matches = |disk: &Disk| {
@@ -172,18 +206,26 @@ pub fn unescape(field: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Read the mount points of /proc/self/mountinfo, by the device number
-/// `major:minor`.
-pub fn linux_mounts(mountinfo: &str) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    for line in mountinfo.lines() {
-        let fields: Vec<&str> = line.split(' ').collect();
-        if let (Some(dev), Some(point)) = (fields.get(2), fields.get(4)) {
-            out.entry((*dev).to_owned())
-                .or_insert_with(|| unescape(point));
-        }
-    }
-    out
+/// One line of /proc/self/mountinfo.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinuxMount {
+    /// The device number `major:minor`.
+    pub dev: String,
+    pub point: String,
+}
+
+/// Read the mounts of /proc/self/mountinfo, the oldest first.
+pub fn linux_mounts(mountinfo: &str) -> Vec<LinuxMount> {
+    mountinfo
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(' ').collect();
+            Some(LinuxMount {
+                dev: (*fields.get(2)?).to_owned(),
+                point: unescape(fields.get(4)?),
+            })
+        })
+        .collect()
 }
 
 /// The device number of the mount of `/`, from /proc/self/mountinfo.
@@ -259,6 +301,34 @@ pub fn linux(
             (_, Some(model)) => Some(model),
             (vendor, None) => vendor,
         };
+        // The devices of the drive: the drive itself, and each partition.
+        let mut devices = vec![(
+            get("dev").unwrap_or_default().to_owned(),
+            format!("/dev/{}", block.name),
+        )];
+        devices.extend(block.partitions.iter().map(|part| {
+            let dev = part.files.get("dev").map(|d| d.trim().to_owned());
+            (dev.unwrap_or_default(), format!("/dev/{}", part.name))
+        }));
+        let mounted: Vec<Mounted> = mounts
+            .iter()
+            .filter_map(|m| {
+                let (_, device) = devices.iter().find(|(dev, _)| *dev == m.dev)?;
+                Some(Mounted {
+                    device: device.clone(),
+                    point: m.point.clone(),
+                })
+            })
+            .collect();
+        let first_mount = |path: &str| {
+            mounted
+                .iter()
+                .find(|m| m.device == path)
+                .map(|m| m.point.clone())
+        };
+        let (filesystem, label) = udev(&devices[0].0)
+            .map(|d| linux_udev(&d))
+            .unwrap_or_default();
         let partitions: Vec<Partition> = block
             .partitions
             .iter()
@@ -280,7 +350,7 @@ pub fn linux(
                         * 512,
                     filesystem,
                     label,
-                    mount: mounts.get(&dev).cloned(),
+                    mount: first_mount(&format!("/dev/{}", part.name)),
                 }
             })
             .collect();
@@ -302,7 +372,11 @@ pub fn linux(
             read_only: get("ro") == Some("1"),
             virtual_disk: block.link.contains("/virtual/"),
             bus,
+            filesystem,
+            label,
+            mount: first_mount(&format!("/dev/{}", block.name)),
             partitions,
+            mounts: mounted,
         });
     }
     out.sort_by(|a, b| natural_cmp(&a.id, &b.id));
@@ -517,6 +591,7 @@ pub fn mac(list: &[MacWhole], infos: &HashMap<String, MacInfo>, root: &MacInfo) 
                 bus,
                 partitions: whole.partitions.clone(),
                 id: whole.id.clone(),
+                ..Disk::default()
             }
         })
         .collect()
@@ -661,6 +736,7 @@ pub fn windows(json: &str) -> Result<Vec<Disk>> {
                 virtual_disk: matches!(bus.as_deref(), Some("Virtual" | "File Backed Virtual")),
                 bus,
                 partitions,
+                ..Disk::default()
             }
         })
         .collect();
@@ -790,7 +866,34 @@ mod tests {
     fn a_mount_point_with_escapes_is_the_true_path() {
         let mounts =
             linux_mounts("45 29 8:17 / /media/me/a\\134b\\011c\\012d rw - vfat /dev/sdb1 rw\n");
-        assert_eq!(mounts["8:17"], "/media/me/a\\b\tc\nd");
+        assert_eq!(mounts[0].point, "/media/me/a\\b\tc\nd");
+    }
+
+    #[test]
+    fn a_file_system_on_the_whole_drive_is_in_the_row_of_the_drive() {
+        let block = SysBlock {
+            name: "sdc".into(),
+            link: "../devices/pci0000:00/usb2/2-1/host3/target3:0:0/3:0:0:0/block/sdc".into(),
+            files: files(&[("size", "1000000"), ("dev", "8:32")]),
+            partitions: vec![],
+        };
+        let info = "\
+29 1 8:3 / / rw - ext4 /dev/sda3 rw
+45 29 8:32 / /media/me/STICK rw - vfat /dev/sdc rw
+46 29 8:32 / /srv/copy rw - vfat /dev/sdc rw
+";
+        let udev = |dev: &str| {
+            (dev == "8:32").then(|| "E:ID_FS_TYPE=vfat\nE:ID_FS_LABEL=STICK\n".to_owned())
+        };
+        let disks = linux(&[block], info, &udev, &|_| Vec::new());
+        assert_eq!(disks[0].filesystem.as_deref(), Some("vfat"));
+        assert_eq!(disks[0].label.as_deref(), Some("STICK"));
+        assert_eq!(disks[0].mount.as_deref(), Some("/media/me/STICK"));
+        let points: Vec<String> = disks[0].mounted().into_iter().map(|m| m.point).collect();
+        assert_eq!(points, ["/media/me/STICK", "/srv/copy"]);
+        for point in ["/media/me/STICK", "/srv/copy/"] {
+            assert_eq!(select(&disks, point).unwrap().id, "sdc", "{point}");
+        }
     }
 
     // Captured with `diskutil list -plist` on a MacBook with Apple silicon,

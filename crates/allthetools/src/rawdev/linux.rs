@@ -32,15 +32,15 @@ fn sysfs(disk: &Disk, name: &str) -> Option<u64> {
 
 pub fn open(disk: &Disk, write: bool) -> Result<Device> {
     if write {
-        for part in &disk.partitions {
-            if let Some(point) = &part.mount {
-                let path = CString::new(point.as_str())?;
-                // SAFETY: the path ends with a null.
-                #[allow(unsafe_code)]
-                if unsafe { libc::umount2(path.as_ptr(), 0) } != 0 {
-                    return Err(io::Error::last_os_error())
-                        .with_context(|| format!("could not unmount {point}"));
-                }
+        // The newest mount goes first, because it can lie inside an older
+        // one.
+        for mount in disk.mounted().iter().rev() {
+            let path = CString::new(mount.point.as_str())?;
+            // SAFETY: the path ends with a null.
+            #[allow(unsafe_code)]
+            if unsafe { libc::umount2(path.as_ptr(), 0) } != 0 {
+                return Err(io::Error::last_os_error())
+                    .with_context(|| format!("could not unmount {}", mount.point));
             }
         }
     }

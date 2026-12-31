@@ -32,7 +32,7 @@ use crate::disks::{self, Disk};
 
 /// What a tool opened.
 pub enum Target {
-    Drive(Disk),
+    Drive(Box<Disk>),
     File(std::path::PathBuf),
 }
 
@@ -61,7 +61,8 @@ pub fn find(name: &str) -> Result<Target> {
         return Ok(Target::File(path.to_path_buf()));
     }
     let list = disks::list()?;
-    Ok(Target::Drive(disks::parse::select(&list, name)?.clone()))
+    let disk = disks::parse::select(&list, name)?;
+    Ok(Target::Drive(Box::new(disk.clone())))
 }
 
 /// Open the target. A drive opened for a write has no mounted volume while

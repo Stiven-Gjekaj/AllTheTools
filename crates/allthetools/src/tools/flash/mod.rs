@@ -59,13 +59,12 @@ pub(crate) struct Report {
 fn mounts(target: &Target) -> Vec<PathBuf> {
     match target {
         Target::Drive(disk) => disk
-            .partitions
+            .mounted()
             .iter()
-            .filter_map(|p| p.mount.as_deref())
             .map(|m| {
-                Path::new(m)
+                Path::new(&m.point)
                     .canonicalize()
-                    .unwrap_or_else(|_| PathBuf::from(m))
+                    .unwrap_or_else(|_| PathBuf::from(&m.point))
             })
             .collect(),
         Target::File(path) => vec![path.canonicalize().unwrap_or_else(|_| path.clone())],

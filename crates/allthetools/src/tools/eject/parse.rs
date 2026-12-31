@@ -12,11 +12,13 @@ use crate::disks::Disk;
 pub struct Plan {
     /// The drive, as the list gives it.
     pub disk: Disk,
-    /// The mounted partitions, by path, and their mount points.
+    /// The mounted devices of the drive, by path, and their mount points, in
+    /// the order to unmount them: the newest mount first, because it can lie
+    /// inside an older one.
     pub mounted: Vec<(String, String)>,
 }
 
-/// Check that the drive may be ejected, and list its mounted partitions.
+/// Check that the drive may be ejected, and list each of its mounts.
 pub fn plan(disk: &Disk) -> Result<Plan> {
     if disk.system {
         bail!(
@@ -31,9 +33,10 @@ pub fn plan(disk: &Disk) -> Result<Plan> {
         );
     }
     let mounted = disk
-        .partitions
-        .iter()
-        .filter_map(|p| p.mount.clone().map(|m| (p.path.clone(), m)))
+        .mounted()
+        .into_iter()
+        .rev()
+        .map(|m| (m.device, m.point))
         .collect();
     Ok(Plan {
         disk: disk.clone(),
@@ -53,7 +56,7 @@ pub fn describe(disk: &Disk) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::disks::Partition;
+    use crate::disks::{Partition, parse::Mounted};
 
     fn stick() -> Disk {
         Disk {
@@ -82,6 +85,43 @@ mod tests {
         assert_eq!(
             plan.mounted,
             [("/dev/sdb1".to_owned(), "/media/me/STICK".to_owned())]
+        );
+    }
+
+    #[test]
+    fn plan_lists_each_mount_of_the_drive_the_newest_first() {
+        let mount = |device: &str, point: &str| Mounted {
+            device: device.to_owned(),
+            point: point.to_owned(),
+        };
+        let mut disk = stick();
+        disk.mounts = vec![
+            mount("/dev/sdb", "/mnt/whole"),
+            mount("/dev/sdb1", "/media/me/STICK"),
+            mount("/dev/sdb1", "/media/me/STICK/inner"),
+        ];
+        let points: Vec<String> = plan(&disk)
+            .unwrap()
+            .mounted
+            .into_iter()
+            .map(|(_, point)| point)
+            .collect();
+        assert_eq!(
+            points,
+            ["/media/me/STICK/inner", "/media/me/STICK", "/mnt/whole"]
+        );
+    }
+
+    #[test]
+    fn plan_lists_the_mount_of_a_drive_with_no_partition_table() {
+        let disk = Disk {
+            path: "/dev/sdb".to_owned(),
+            mount: Some("/mnt/whole".to_owned()),
+            ..Disk::default()
+        };
+        assert_eq!(
+            plan(&disk).unwrap().mounted,
+            [("/dev/sdb".to_owned(), "/mnt/whole".to_owned())]
         );
     }
 
