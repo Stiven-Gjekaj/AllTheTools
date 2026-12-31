@@ -463,14 +463,15 @@ three hosts, with sudo on Linux and macOS.
 ### `att timeout`
 
 It takes the options and gives the exit codes of GNU `timeout`, with one
-difference: a fault in the options of `att timeout` gives 2, as in each other
-tool, and not 125. On Linux and macOS the command starts in a process group of
-its own, and the signal reaches each process that the command starts. When the
-command runs in a terminal, its group gets the terminal, as a shell gives it to
-a job. A signal that `att timeout` gets, such as SIGTERM, goes on to the
-command. On Windows the command goes into a job object, and the job ends each
-process in it, also when `att timeout` itself is ended. Windows has no signals,
-so `--signal` names only the exit code there.
+difference: an option that does not exist gives 2, as in each other tool, and
+not 125. A time or a signal that it cannot read gives 125. On Linux and macOS
+the command starts in a process group of its own, and the signal reaches each
+process that the command starts. When the command runs in a terminal, its group
+gets the terminal, as a shell gives it to a job. A signal that `att timeout`
+gets, such as SIGTERM, goes on to the command. On Windows the command goes into
+a job object, and the job ends each process in it, also when `att timeout`
+itself is ended. Windows has no signals, so `--signal` names only the exit code
+there.
 
 Tested: CI on the three hosts, with a check of exit code 124. Hardware: macOS,
 with each exit code and with a child process that must stop too.
