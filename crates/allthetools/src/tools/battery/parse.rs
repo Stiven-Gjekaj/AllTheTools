@@ -360,12 +360,10 @@ pub fn windows(json: &str) -> Result<Vec<Battery>> {
         } else if flag(|s| s.discharging) {
             State::Discharging
         } else if flag(|s| s.power_online) {
-            if status.and_then(|s| s.remaining_capacity).is_some()
-                && status.and_then(|s| s.remaining_capacity) >= full
-            {
-                State::Full
-            } else {
-                State::NotCharging
+            // With no answer about the full charge, the battery is not full.
+            match (status.and_then(|s| s.remaining_capacity), full) {
+                (Some(now), Some(full)) if full > 0 && now >= full => State::Full,
+                _ => State::NotCharging,
             }
         } else {
             State::Unknown
@@ -560,5 +558,23 @@ mod tests {
     fn windows_with_no_battery_gives_an_empty_list() {
         let json = r#"{"static":[],"full":[],"cycles":[],"status":[],"win32":[]}"#;
         assert!(windows(json).unwrap().is_empty());
+    }
+
+    #[test]
+    fn windows_does_not_call_a_battery_full_with_no_full_capacity() {
+        let state = |full: &str| {
+            let json = format!(
+                r#"{{"static":[{{}}],"full":[{full}],"win32":[{{"EstimatedChargeRemaining":40}}],
+                "status":[{{"PowerOnline":true,"Charging":false,"Discharging":false,"RemainingCapacity":20000}}]}}"#
+            );
+            windows(&json).unwrap()[0].state
+        };
+        assert_eq!(state(""), State::NotCharging);
+        assert_eq!(state(r#"{"FullChargedCapacity":0}"#), State::NotCharging);
+        assert_eq!(
+            state(r#"{"FullChargedCapacity":50000}"#),
+            State::NotCharging
+        );
+        assert_eq!(state(r#"{"FullChargedCapacity":20000}"#), State::Full);
     }
 }
