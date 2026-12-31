@@ -17,6 +17,8 @@ pub struct Mode {
     pub height: u32,
     pub refresh_hz: f64,
     pub pixel_clock_khz: u32,
+    /// True when each refresh draws only half of the lines.
+    pub interlaced: bool,
 }
 
 /// What the EDID of one display says.
@@ -79,16 +81,25 @@ fn timing(d: &[u8]) -> Option<Mode> {
     let h_blank = u32::from(d[3]) | (u32::from(d[4] & 0x0f) << 8);
     let height = u32::from(d[5]) | (u32::from(d[7] >> 4) << 8);
     let v_blank = u32::from(d[6]) | (u32::from(d[7] & 0x0f) << 8);
-    let total = (width + h_blank) * (height + v_blank);
-    if clock == 0 || total == 0 {
+    // An interlaced mode gives the lines of one of its two fields, and each
+    // field has half a line more.
+    let interlaced = d[17] & 0x80 != 0;
+    let (columns, lines) = (width + h_blank, height + v_blank);
+    if clock == 0 || columns == 0 || lines == 0 {
         return None;
     }
-    let refresh = f64::from(clock) * 1000.0 / f64::from(total);
+    let (height, field) = match interlaced {
+        true => (height * 2, f64::from(lines) + 0.5),
+        false => (height, f64::from(lines)),
+    };
+    let total = f64::from(columns) * field;
+    let refresh = f64::from(clock) * 1000.0 / total;
     Some(Mode {
         width,
         height,
         refresh_hz: (refresh * 100.0).round() / 100.0,
         pixel_clock_khz: clock,
+        interlaced,
     })
 }
 
@@ -251,8 +262,11 @@ pub fn lines(display: &Display) -> Vec<(String, String)> {
         push(
             "Preferred",
             format!(
-                "{} x {} at {:.2} Hz",
-                mode.width, mode.height, mode.refresh_hz
+                "{} x {}{} at {:.2} Hz",
+                mode.width,
+                mode.height,
+                if mode.interlaced { " interlaced" } else { "" },
+                mode.refresh_hz
             ),
         );
     }
@@ -446,5 +460,18 @@ mod tests {
             let d = decode(&b, None).unwrap();
             assert_eq!((d.width_cm, d.height_cm), (0, 0));
         }
+    }
+
+    // The timing of 1920 x 1080 interlaced at 60 Hz, from CTA-861.
+    #[test]
+    fn an_interlaced_mode_has_the_lines_of_both_fields() {
+        let mode = timing(&[
+            0x01, 0x1d, 0x80, 0x18, 0x71, 0x1c, 0x16, 0x20, 0x58, 0x2c, 0x25, 0, 0, 0, 0, 0, 0,
+            0x9e,
+        ])
+        .unwrap();
+        assert_eq!((mode.width, mode.height), (1920, 1080));
+        assert_eq!(mode.refresh_hz, 60.0);
+        assert!(mode.interlaced);
     }
 }

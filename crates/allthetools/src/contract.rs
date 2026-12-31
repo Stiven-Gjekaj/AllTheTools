@@ -119,7 +119,13 @@ fn edid() {
         "checksum_ok",
         "edid",
     ]);
-    holds::<tools::edid::parse::Mode>(&["width", "height", "refresh_hz", "pixel_clock_khz"]);
+    holds::<tools::edid::parse::Mode>(&[
+        "width",
+        "height",
+        "refresh_hz",
+        "pixel_clock_khz",
+        "interlaced",
+    ]);
 }
 
 #[test]
