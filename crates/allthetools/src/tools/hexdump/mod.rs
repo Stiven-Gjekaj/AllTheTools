@@ -27,7 +27,8 @@ pub struct Args {
     /// does.
     pub output: Option<String>,
 
-    /// The bytes on one line: 16 by default, 30 with -p, 6 with -b.
+    /// The bytes on one line: 16 by default, 30 with -p, 6 with -b,
+    /// 12 with -i.
     #[arg(short, long, value_name = "N")]
     pub cols: Option<usize>,
 
@@ -133,6 +134,8 @@ fn forward(args: &Args) -> Result<()> {
             30
         } else if args.bits {
             6
+        } else if args.include {
+            12
         } else {
             16
         }),

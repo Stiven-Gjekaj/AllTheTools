@@ -154,7 +154,7 @@ pub fn c_name(file: &str) -> String {
     }
 }
 
-/// A C array of the bytes, twelve on a line, as `xxd -i` writes it. With no
+/// A C array of the bytes, `cols` on a line, as `xxd -i` writes it. With no
 /// name, it writes the lines of bytes only.
 pub fn include(
     input: &mut dyn Read,
@@ -162,12 +162,12 @@ pub fn include(
     name: Option<&str>,
     options: &Options,
 ) -> io::Result<()> {
-    const PER_LINE: usize = 12;
+    let cols = options.cols.max(1);
     if let Some(name) = name {
         writeln!(out, "unsigned char {name}[] = {{")?;
     }
     let mut input = limited(input, options.limit);
-    let mut buffer = vec![0u8; PER_LINE];
+    let mut buffer = vec![0u8; cols];
     let mut total: u64 = 0;
     // Each line ends with a comma, except the last one, so a line is held
     // until the next read shows that more bytes come.
@@ -192,7 +192,7 @@ pub fn include(
             .collect();
         pending = Some(format!("  {}", cells.join(", ")));
         total += n as u64;
-        if n < PER_LINE {
+        if n < cols {
             break;
         }
     }
@@ -459,7 +459,10 @@ mod tests {
 
     #[test]
     fn include_matches_xxd() {
-        let options = Options::default();
+        let options = Options {
+            cols: 12,
+            ..Options::default()
+        };
         assert_eq!(
             run(|i, o| include(i, o, Some("s_bin"), &options)),
             "unsigned char s_bin[] = {\n  \
@@ -477,7 +480,7 @@ mod tests {
     #[test]
     fn a_full_last_line_of_include_has_no_comma() {
         let mut out = Vec::new();
-        include(&mut &[7u8; 12][..], &mut out, None, &Options::default()).unwrap();
+        include(&mut &[7u8; 16][..], &mut out, None, &Options::default()).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text.lines().count(), 1);
         assert!(!text.trim_end().ends_with(','), "{text}");
@@ -576,5 +579,16 @@ mod tests {
         // The space for 30,000 bytes in groups of two, then two spaces.
         let text = dumped(wide);
         assert_eq!(text.find("  Hello"), Some(10 + 60_000 + 14_999));
+    }
+
+    #[test]
+    fn include_takes_the_bytes_of_a_line() {
+        let four = Options {
+            cols: 4,
+            ..Options::default()
+        };
+        let mut out = Vec::new();
+        include(&mut &b"abcdef"[..], &mut out, None, &four).unwrap();
+        assert_eq!(out, b"  0x61, 0x62, 0x63, 0x64,\n  0x65, 0x66\n");
     }
 }
