@@ -334,6 +334,13 @@ step whoholds "$hold_dir/held.txt"
     kill "$holder" 2>/dev/null || true
     exit 1
 }
+# A folder gives the holders of each file in it.
+step whoholds "$hold_dir"
+"$ATT" whoholds --json "$hold_dir" | grep -qi "python" || {
+    echo "att whoholds did not find the process that holds a file of the folder" >&2
+    kill "$holder" 2>/dev/null || true
+    exit 1
+}
 kill "$holder" 2>/dev/null || true
 wait "$holder" 2>/dev/null || true
 rm -rf "$hold_dir"
