@@ -39,9 +39,12 @@ A list of disks.
 | `serial` | string or null | The serial number |
 | `bus` | string or null | The bus, such as `USB`, `SATA` or `NVMe` |
 | `removable` | bool | True when the host marks the disk as removable |
-| `system` | bool | True when the running system starts from the disk |
+| `system` | bool | True when the disk holds the running system, or a part of it |
 | `read_only` | bool | True when the disk takes no write |
 | `virtual_disk` | bool | True for a disk image or a virtual disk |
+| `filesystem` | string or null | The type of a file system on the whole disk, with no partition table. Linux only |
+| `label` | string or null | The name of that volume. Linux only |
+| `mount` | string or null | The mount point of that volume. Linux only |
 | `partitions` | list | The partitions, each as below |
 
 A partition:

@@ -41,13 +41,20 @@ the error names the package to install.
 
 | Host | Source | Privilege |
 | :-- | :-- | :-- |
-| Linux | `/sys/block`, `/run/udev/data`, `/proc/self/mountinfo` | none |
+| Linux | `/sys/block`, `/run/udev/data`, `/proc/self/mountinfo`, `/proc/swaps`, `/sys/fs/btrfs` | none |
 | macOS | `diskutil list -plist` and `diskutil info -plist` | none |
 | Windows | `Get-Disk`, `Get-Partition` and `Get-Volume` in JSON | none |
 
 The system drive is the drive that holds `/`, down through a device mapper on
 Linux and through the APFS container on macOS. On Windows it is the drive
 with `IsBoot` or `IsSystem`.
+
+On Linux, a drive that holds `/boot`, `/boot/efi`, `/efi`, `/usr`, `/var`,
+`/home`, `/sysroot` or an active swap is a system drive too. For btrfs each
+drive of the file system counts, and for ZFS each member of a pool. When the
+drive of `/` is not known, each drive with a mount counts as a system drive,
+and the tools that write or eject refuse each drive.
+[docs/limits.md](limits.md) names the cases.
 
 Tested: CI on the three hosts, with a check that the list marks a system
 drive. Hardware: macOS on a MacBook with Apple silicon, with a disk image and
@@ -63,6 +70,11 @@ with a USB hub.
 
 It refuses the system drive. On Windows, a program that holds a file makes
 Windows refuse, and `att whoholds E:` names that program.
+
+On Linux it refuses a drive that another device uses, such as an open
+encrypted volume or a RAID. After the unmount it reads the list again, and it
+stops when a mount stays. On Windows, a card reader can hold two drives. Then
+only the drive that the person names goes, and not the reader.
 
 Tested: CI checks the refusal of the system drive on the three hosts, and
 ejects a disk image on macOS. Hardware: macOS with a disk image, and with a
