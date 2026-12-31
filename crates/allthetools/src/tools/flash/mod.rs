@@ -72,6 +72,34 @@ fn mounts(target: &Target) -> Vec<PathBuf> {
     }
 }
 
+/// Refuse an image that is larger than the target. A file takes whole
+/// sectors only, as a drive does, so the last bytes of it can stay free.
+fn fits(size: u64, target: &Target) -> Result<()> {
+    match target {
+        Target::Drive(disk) if size > disk.size => bail!(
+            "the image is {}, and {} is {}. It does not fit",
+            crate::size::decimal(size),
+            disk.id,
+            crate::size::decimal(disk.size)
+        ),
+        Target::File(path) => {
+            let len = std::fs::metadata(path)?.len();
+            let whole = len / 512 * 512;
+            if size > whole {
+                bail!(
+                    "the image has {} bytes. {} has {} bytes, which is {} bytes in whole sectors. It does not fit",
+                    crate::size::grouped(size),
+                    path.display(),
+                    crate::size::grouped(len),
+                    crate::size::grouped(whole)
+                );
+            }
+            Ok(())
+        }
+        Target::Drive(_) => Ok(()),
+    }
+}
+
 pub fn run(args: Args) -> Result<i32> {
     let image_path = args
         .image
@@ -97,16 +125,7 @@ pub fn run(args: Args) -> Result<i32> {
         bail!("the image is on the target. The write would overwrite it while it is read");
     }
     guard::check(&target, args.force)?;
-    if let Target::Drive(disk) = &target
-        && size > disk.size
-    {
-        bail!(
-            "the image is {}, and {} is {}. It does not fit",
-            crate::size::decimal(size),
-            disk.id,
-            crate::size::decimal(disk.size)
-        );
-    }
+    fits(size, &target)?;
     guard::ask(
         &target,
         &format!(
@@ -176,4 +195,21 @@ pub fn run(args: Args) -> Result<i32> {
     }
     // Exit code 2 says that the write ran and the drive read back wrong.
     Ok(if mismatch.is_some() { 2 } else { 0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_is_too_small_is_named_with_its_two_sizes() {
+        let path = std::env::temp_dir().join(format!("att-flash-{}", std::process::id()));
+        std::fs::write(&path, vec![0u8; 1000]).unwrap();
+        let target = Target::File(path.clone());
+        let error = fits(1000, &target).unwrap_err().to_string();
+        let good = fits(512, &target);
+        std::fs::remove_file(&path).unwrap();
+        assert!(error.contains("1,000 bytes, which is 512 bytes"), "{error}");
+        assert!(good.is_ok());
+    }
 }
