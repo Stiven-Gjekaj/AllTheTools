@@ -166,6 +166,33 @@ fn whoport_gives_a_name_that_is_not_ascii_with_no_locale() {
     assert_eq!(list[0]["process"], "srv \u{e9}");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn whoholds_gives_a_path_that_is_not_ascii_with_no_locale() {
+    let folder = std::env::temp_dir().join(format!("att-hold-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let path = folder.join("caf\u{e9}.txt");
+    let file = std::fs::File::create(&path).expect("a file");
+    let mut command = Command::new(this_binary());
+    command.args(SERVER).stdin(file);
+    let holder = server(command);
+    let out = Command::new(ATT)
+        .args(["whoholds", "--json"])
+        .arg(&path)
+        .env_remove("LANG")
+        .env_remove("LC_CTYPE")
+        .env("LC_ALL", "C")
+        .output()
+        .expect("att starts");
+    let pid = holder.child.id();
+    drop(holder);
+    std::fs::remove_dir_all(&folder).expect("the folder goes away");
+    let list: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    assert_eq!(list[0]["pid"], pid);
+    let given = list[0]["path"].as_str().expect("a path");
+    assert!(given.ends_with("caf\u{e9}.txt"), "{given}");
+}
+
 #[test]
 fn timeout_takes_a_time_that_the_clock_cannot_hold() {
     let out = att(&["timeout", "18000000000000000000", ATT, "--version"]);
