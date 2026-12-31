@@ -153,21 +153,22 @@ pub fn walk(
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     if tree {
-        visit(path, root, path, root, host, files, 1, &mut seen, &mut out);
+        visit(path, root, path, &[], host, files, 1, &mut seen, &mut out);
         return out;
     }
 
-    let mut queue = VecDeque::from([(path.to_path_buf(), root.clone(), 1usize)]);
-    while let Some((from_path, from, depth)) = queue.pop_front() {
+    let mut queue = VecDeque::from([(path.to_path_buf(), root.clone(), Vec::new(), 1usize)]);
+    while let Some((from_path, from, inherited, depth)) = queue.pop_front() {
         if max_depth.is_some_and(|max| depth > max) {
             continue;
         }
         let loader = Loader {
             binary: &from,
             path: &from_path,
-            main: root,
             main_path: path,
+            inherited: &inherited,
         };
+        let rpaths = loader.rpaths();
         for name in &from.needed {
             if !seen.insert(key(name, root.kind)) {
                 continue;
@@ -176,7 +177,7 @@ pub fn walk(
             if let Found::File(file) = &found
                 && let Some(child) = read_library(file, root.kind)
             {
-                queue.push_back((file.clone(), child, depth + 1));
+                queue.push_back((file.clone(), child, rpaths.clone(), depth + 1));
             }
             out.push(entry(name, found, depth, false));
         }
@@ -189,7 +190,7 @@ fn visit(
     from_path: &Path,
     from: &Binary,
     main_path: &Path,
-    main: &Binary,
+    inherited: &[String],
     host: &Host,
     files: &dyn Files,
     depth: usize,
@@ -199,14 +200,15 @@ fn visit(
     let loader = Loader {
         binary: from,
         path: from_path,
-        main,
         main_path,
+        inherited,
     };
+    let rpaths = loader.rpaths();
     for name in &from.needed {
         let found = resolve::find(name, &loader, host, files);
-        let first = seen.insert(key(name, main.kind));
+        let first = seen.insert(key(name, from.kind));
         let child = match (&found, first) {
-            (Found::File(file), true) => read_library(file, main.kind).map(|b| (file.clone(), b)),
+            (Found::File(file), true) => read_library(file, from.kind).map(|b| (file.clone(), b)),
             _ => None,
         };
         out.push(entry(name, found, depth, !first));
@@ -215,7 +217,7 @@ fn visit(
                 &file,
                 &binary,
                 main_path,
-                main,
+                &rpaths,
                 host,
                 files,
                 depth + 1,
@@ -286,10 +288,17 @@ impl Files for Disk {
     }
 
     #[cfg(target_os = "macos")]
-    fn in_cache(&self, path: &Path) -> Option<bool> {
+    fn has_cache(&self) -> bool {
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn in_cache(&self, path: &Path) -> bool {
         // dyld gives the libraries of an iPad program under a second root.
-        let second = Path::new("/System/iOSSupport").join(path.strip_prefix("/").ok()?);
-        Some(cache_holds(path) || cache_holds(&second))
+        cache_holds(path)
+            || path
+                .strip_prefix("/")
+                .is_ok_and(|rest| cache_holds(&Path::new("/System/iOSSupport").join(rest)))
     }
 }
 
@@ -416,13 +425,12 @@ mod tests {
         use super::Files;
         use std::path::Path;
         let holds = |path| super::Disk.in_cache(Path::new(path));
-        assert_eq!(holds("/usr/lib/libSystem.B.dylib"), Some(true));
-        assert_eq!(
+        assert!(holds("/usr/lib/libSystem.B.dylib"));
+        assert!(
             holds("/System/Library/Frameworks/Foundation.framework/Foundation"),
-            Some(true),
             "the short name of a framework"
         );
-        assert_eq!(holds("/usr/lib/libattgone.dylib"), Some(false));
+        assert!(!holds("/usr/lib/libattgone.dylib"));
     }
 
     #[test]
