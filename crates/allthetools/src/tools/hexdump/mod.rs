@@ -27,7 +27,8 @@ pub struct Args {
     /// does.
     pub output: Option<String>,
 
-    /// The bytes on one line: 16 by default, 30 with -p, 6 with -b.
+    /// The bytes on one line: 16 by default, 30 with -p, 6 with -b,
+    /// 12 with -i.
     #[arg(short, long, value_name = "N")]
     pub cols: Option<usize>,
 
@@ -82,6 +83,14 @@ fn number(text: &str) -> Result<u64> {
     })
 }
 
+/// Refuse a line that does not fit in the memory.
+fn cols(value: usize) -> Result<usize> {
+    if value > 65_536 {
+        bail!("{value} bytes on one line are too many. The most is 65536");
+    }
+    Ok(value)
+}
+
 fn from_stdin(input: Option<&str>) -> bool {
     matches!(input, None | Some("-"))
 }
@@ -105,6 +114,15 @@ pub fn run(args: Args) -> Result<i32> {
     }
 }
 
+/// Say why nothing comes out when the start is past the end of the input.
+fn warn_past(start: u64, size: u64) {
+    if start > size {
+        eprintln!(
+            "att hexdump: WARNING: the input has {size} bytes, so nothing is at offset {start}"
+        );
+    }
+}
+
 fn forward(args: &Args) -> Result<()> {
     let start = args.seek.as_deref().map(number).transpose()?.unwrap_or(0);
     let limit = args.len.as_deref().map(number).transpose()?;
@@ -112,19 +130,27 @@ fn forward(args: &Args) -> Result<()> {
         let mut stdin = io::stdin().lock();
         // The input stream cannot seek, so the bytes before the start are
         // read and dropped.
-        io::copy(&mut Read::take(&mut stdin, start), &mut io::sink())?;
+        let skipped = io::copy(&mut Read::take(&mut stdin, start), &mut io::sink())?;
+        warn_past(start, skipped);
         Box::new(stdin)
     } else {
         let path = args.input.as_deref().unwrap_or_default();
         let mut file = File::open(path).with_context(|| format!("could not open {path}"))?;
+        // A device says that it has zero bytes, so its size says nothing.
+        let meta = file.metadata()?;
+        if meta.is_file() {
+            warn_past(start, meta.len());
+        }
         file.seek(SeekFrom::Start(start))?;
         Box::new(BufReader::new(file))
     };
     let options = Options {
-        cols: args.cols.unwrap_or(if args.plain {
+        cols: args.cols.map(cols).transpose()?.unwrap_or(if args.plain {
             30
         } else if args.bits {
             6
+        } else if args.include {
+            12
         } else {
             16
         }),
@@ -156,6 +182,15 @@ fn forward(args: &Args) -> Result<()> {
     Ok(())
 }
 
+fn warn_empty(empty: &format::Empty) {
+    if empty.count > 0 {
+        eprintln!(
+            "att hexdump: WARNING: {} lines have an offset and no byte. The first is line {}",
+            empty.count, empty.first
+        );
+    }
+}
+
 fn revert(args: &Args) -> Result<()> {
     let mut input: Box<dyn io::BufRead> = if from_stdin(args.input.as_deref()) {
         Box::new(io::stdin().lock())
@@ -180,7 +215,7 @@ fn revert(args: &Args) -> Result<()> {
             if args.plain {
                 format::unplain(&mut input, &mut out)?;
             } else {
-                format::undump(&mut input, &mut out)?;
+                warn_empty(&format::undump(&mut input, &mut out)?);
             }
             out.flush()?;
         }
@@ -189,7 +224,7 @@ fn revert(args: &Args) -> Result<()> {
             if args.plain {
                 format::unplain(&mut input, &mut out)?;
             } else {
-                format::undump(&mut input, &mut out)?;
+                warn_empty(&format::undump(&mut input, &mut out)?);
             }
             out.flush()?;
         }
@@ -199,7 +234,7 @@ fn revert(args: &Args) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::number;
+    use super::{cols, number};
 
     #[test]
     fn a_number_is_decimal_or_hex() {
@@ -208,5 +243,12 @@ mod tests {
         assert_eq!(number("0X1f").unwrap(), 31);
         assert!(number("ten").is_err());
         assert!(number("-1").is_err());
+    }
+
+    #[test]
+    fn a_line_has_a_limit() {
+        assert!(cols(65_536).is_ok());
+        assert!(cols(65_537).is_err());
+        assert!(cols(usize::MAX).is_err());
     }
 }

@@ -107,7 +107,9 @@ pub fn dump(input: &mut dyn Read, out: &mut dyn Write, options: &Options) -> io:
                 }
             })
             .collect();
-        writeln!(out, "{offset:08x}: {hex:width$}  {text}")?;
+        // A width of `format!` has 16 bits only, so the spaces are written here.
+        let space = " ".repeat(width - hex.len());
+        writeln!(out, "{offset:08x}: {hex}{space}  {text}")?;
         offset += n as u64;
         if n < cols {
             break;
@@ -152,7 +154,7 @@ pub fn c_name(file: &str) -> String {
     }
 }
 
-/// A C array of the bytes, twelve on a line, as `xxd -i` writes it. With no
+/// A C array of the bytes, `cols` on a line, as `xxd -i` writes it. With no
 /// name, it writes the lines of bytes only.
 pub fn include(
     input: &mut dyn Read,
@@ -160,12 +162,12 @@ pub fn include(
     name: Option<&str>,
     options: &Options,
 ) -> io::Result<()> {
-    const PER_LINE: usize = 12;
+    let cols = options.cols.max(1);
     if let Some(name) = name {
         writeln!(out, "unsigned char {name}[] = {{")?;
     }
     let mut input = limited(input, options.limit);
-    let mut buffer = vec![0u8; PER_LINE];
+    let mut buffer = vec![0u8; cols];
     let mut total: u64 = 0;
     // Each line ends with a comma, except the last one, so a line is held
     // until the next read shows that more bytes come.
@@ -190,7 +192,7 @@ pub fn include(
             .collect();
         pending = Some(format!("  {}", cells.join(", ")));
         total += n as u64;
-        if n < PER_LINE {
+        if n < cols {
             break;
         }
     }
@@ -234,42 +236,67 @@ pub fn unplain(input: &mut dyn BufRead, out: &mut dyn Write) -> io::Result<()> {
     out.write_all(&bytes)
 }
 
-/// The offset and the bytes of one line of a dump. The hex digits end at
-/// two spaces in a row, where the text starts, so a text that holds hex
+/// The offset and the bytes of one line of a dump. As in `xxd -r`, a byte is
+/// two hex digits side by side, and other characters between two bytes are
+/// skipped. The text starts at two spaces, at a second other character after
+/// a byte, or at a third one after a single digit. So a text that holds hex
 /// letters does not become bytes.
 pub fn dump_line(line: &str) -> Option<(u64, Vec<u8>)> {
     let (offset, rest) = line.split_once(':')?;
     let offset = u64::from_str_radix(offset.trim(), 16).ok()?;
     let rest = rest.strip_prefix(' ').unwrap_or(rest);
-    let hex = rest.split("  ").next().unwrap_or("");
     let mut bytes = Vec::new();
     let mut high: Option<u8> = None;
-    for c in hex.bytes() {
-        if c == b' ' {
-            continue;
+    let mut space = false;
+    // How many other characters can still come before the next digit.
+    let mut others = 1;
+    for c in rest.bytes() {
+        match (nibble(c), high.take()) {
+            (Some(n), Some(h)) => {
+                bytes.push(h << 4 | n);
+                others = 1;
+            }
+            (Some(n), None) => {
+                high = Some(n);
+                others = 2;
+            }
+            (None, _) if others == 0 || (space && c == b' ') => break,
+            (None, _) => others -= 1,
         }
-        let n = nibble(c)?;
-        match high.take() {
-            Some(h) => bytes.push(h << 4 | n),
-            None => high = Some(n),
-        }
+        space = c == b' ';
     }
     Some((offset, bytes))
+}
+
+/// The lines of a dump with an offset and no byte.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Empty {
+    pub count: u64,
+    /// The number of the first one. The first line of the dump is 1.
+    pub first: u64,
 }
 
 /// Turn a dump back into bytes, as `xxd -r` does. Each line goes to its
 /// offset. A gap between two lines becomes zeros on a stream, and stays a
 /// hole in a file that can seek.
-pub fn undump<W: Write + Seek>(input: &mut dyn BufRead, out: &mut W) -> io::Result<()> {
-    for line in input.lines() {
+pub fn undump<W: Write + Seek>(input: &mut dyn BufRead, out: &mut W) -> io::Result<Empty> {
+    let mut empty = Empty::default();
+    for (number, line) in (1..).zip(input.lines()) {
         let line = line?;
         let Some((offset, bytes)) = dump_line(&line) else {
             continue;
         };
+        if bytes.is_empty() {
+            if empty.count == 0 {
+                empty.first = number;
+            }
+            empty.count += 1;
+            continue;
+        }
         out.seek(SeekFrom::Start(offset))?;
         out.write_all(&bytes)?;
     }
-    Ok(())
+    Ok(empty)
 }
 
 /// A stream that cannot seek, such as the output stream, as one that can
@@ -438,7 +465,10 @@ mod tests {
 
     #[test]
     fn include_matches_xxd() {
-        let options = Options::default();
+        let options = Options {
+            cols: 12,
+            ..Options::default()
+        };
         assert_eq!(
             run(|i, o| include(i, o, Some("s_bin"), &options)),
             "unsigned char s_bin[] = {\n  \
@@ -456,7 +486,7 @@ mod tests {
     #[test]
     fn a_full_last_line_of_include_has_no_comma() {
         let mut out = Vec::new();
-        include(&mut &[7u8; 12][..], &mut out, None, &Options::default()).unwrap();
+        include(&mut &[7u8; 16][..], &mut out, None, &Options::default()).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text.lines().count(), 1);
         assert!(!text.trim_end().ends_with(','), "{text}");
@@ -518,5 +548,54 @@ mod tests {
         let mut out = Vec::new();
         unplain(&mut &b"4142 43\n44\n"[..], &mut out).unwrap();
         assert_eq!(out, b"ABCD");
+    }
+
+    #[test]
+    fn a_line_that_a_person_changed_keeps_its_bytes() {
+        // The bytes are what xxd -r gives for the same line.
+        for (line, expected) in [
+            ("00000000: 4865 6c6c 6f Hello", &b"Hello"[..]),
+            ("00000000: 4865 6x6c 6f  Hello", b"Helo"),
+            ("00000000: 4865 6cx6c 6f  Hello", b"Hello"),
+            ("00000000: 48\t65 6c  Hel", b"Hel"),
+            ("00000000: 0x48 0x65", b"He"),
+            ("00000000: 48-65", b"He"),
+            ("00000000: 486- 65", b"He"),
+            ("00000000: 4865 6  Hel", b"He"),
+            ("00000000: Hello", b""),
+        ] {
+            assert_eq!(dump_line(line), Some((0, expected.to_vec())), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_line_with_an_offset_and_no_byte_is_counted() {
+        let mut back = Forward::new(Vec::new());
+        let text = b"text\n00000000: 41  A\n00000001: Hello\n\n00000001:\n00000001: 42  B\n";
+        let empty = undump(&mut &text[..], &mut back).unwrap();
+        assert_eq!(back.inner, b"AB");
+        assert_eq!(empty, Empty { count: 2, first: 3 });
+    }
+
+    #[test]
+    fn a_very_long_line_has_its_space() {
+        let wide = Options {
+            cols: 30_000,
+            ..Options::default()
+        };
+        // The space for 30,000 bytes in groups of two, then two spaces.
+        let text = dumped(wide);
+        assert_eq!(text.find("  Hello"), Some(10 + 60_000 + 14_999));
+    }
+
+    #[test]
+    fn include_takes_the_bytes_of_a_line() {
+        let four = Options {
+            cols: 4,
+            ..Options::default()
+        };
+        let mut out = Vec::new();
+        include(&mut &b"abcdef"[..], &mut out, None, &four).unwrap();
+        assert_eq!(out, b"  0x61, 0x62, 0x63, 0x64,\n  0x65, 0x66\n");
     }
 }

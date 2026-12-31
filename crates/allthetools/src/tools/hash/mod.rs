@@ -75,7 +75,10 @@ pub fn run(args: Args) -> Result<i32> {
     for name in &files {
         let result = open(name).and_then(|input| Ok(digest_of(input, args.algorithm)?));
         match result {
-            Ok(hex) => println!("{hex}  {name}"),
+            Ok(hex) => {
+                let (name, escaped) = check::escape(name, cfg!(windows));
+                println!("{}{hex}  {name}", if escaped { "\\" } else { "" });
+            }
             Err(e) => {
                 eprintln!("att: {e:#}");
                 failed = true;
@@ -85,65 +88,230 @@ pub fn run(args: Args) -> Result<i32> {
     Ok(if failed { 1 } else { 0 })
 }
 
-/// Check each list. The names in a list are relative to the folder of the
-/// list, as a SHA256SUMS file next to its downloads expects.
+/// What the check found in all of the lists.
+#[derive(Default)]
+struct Count {
+    checked: u64,
+    bad: u64,
+    missing: u64,
+}
+
+/// Check each list. One that att cannot read does not stop the others, so a
+/// file that does not match always has its line.
 fn check_lists(lists: &[String], args: &Args) -> Result<i32> {
-    let (mut bad, mut missing, mut checked) = (0u64, 0u64, 0u64);
+    let mut count = Count::default();
+    let mut failed = false;
     for list in lists {
-        let base = if list == "-" {
-            Path::new(".").to_path_buf()
-        } else {
-            Path::new(list)
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_default()
-        };
-        let reader = BufReader::new(open(list)?);
-        let mut found = 0;
-        for text in reader.lines() {
-            let Some(line) = check::line(&text?) else {
-                continue;
-            };
-            found += 1;
-            let path = base.join(&line.name);
-            let file = match File::open(&path) {
-                Ok(file) => file,
-                Err(e) if e.kind() == io::ErrorKind::NotFound && args.ignore_missing => continue,
-                Err(e) => {
-                    println!("{}: FAILED to open ({e})", line.name);
-                    missing += 1;
-                    continue;
-                }
-            };
-            checked += 1;
-            if digest_of(file, line.algorithm)? == line.digest {
-                if !args.quiet {
-                    println!("{}: OK", line.name);
-                }
-            } else {
-                println!("{}: FAILED", line.name);
-                bad += 1;
-            }
-        }
-        if found == 0 {
-            bail!("{list} holds no line of a checksum");
+        if let Err(e) = check_list(list, args, &mut count) {
+            eprintln!("att: {e:#}");
+            failed = true;
         }
     }
-    if bad > 0 {
-        eprintln!("att: {bad} of {checked} files did not match");
+    if count.bad > 0 {
+        eprintln!(
+            "att: {} of {} files did not match",
+            count.bad, count.checked
+        );
     }
-    if missing > 0 {
-        eprintln!("att: {missing} files could not be read");
+    if count.missing > 0 {
+        eprintln!("att: {} files could not be read", count.missing);
     }
-    if checked == 0 && missing == 0 {
+    if count.checked == 0 && count.missing == 0 && !failed {
         bail!("no file of the list exists here");
     }
     // Exit code 2 says that the check ran and a file did not match.
-    Ok(if bad > 0 {
+    Ok(if count.bad > 0 {
         2
-    } else if missing > 0 {
+    } else if count.missing > 0 || failed {
         1
     } else {
         0
     })
+}
+
+/// The lines of a list as bytes. A list in UTF-16 comes back in UTF-8.
+fn lines_of(mut input: Box<dyn Read>) -> io::Result<impl Iterator<Item = io::Result<Vec<u8>>>> {
+    let mut start = Vec::new();
+    input.by_ref().take(2).read_to_end(&mut start)?;
+    let input: Box<dyn Read> = if check::utf_16(&start).is_some() {
+        input.read_to_end(&mut start)?;
+        let text = check::utf_16(&start).unwrap_or_default();
+        Box::new(io::Cursor::new(text))
+    } else {
+        Box::new(io::Cursor::new(start).chain(input))
+    };
+    Ok(BufReader::new(input).split(b'\n'))
+}
+
+/// Check one list. The names in a list are relative to the folder of the
+/// list, as a SHA256SUMS file next to its downloads expects.
+fn check_list(list: &str, args: &Args, count: &mut Count) -> Result<()> {
+    let base = if list == "-" {
+        Path::new(".").to_path_buf()
+    } else {
+        Path::new(list)
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default()
+    };
+    let unreadable = || format!("could not read {list}");
+    let (mut found, mut unknown) = (0u64, 0u64);
+    for text in lines_of(open(list)?).with_context(unreadable)? {
+        let line = match check::line(&text.with_context(unreadable)?) {
+            check::Read::Line(line) => line,
+            check::Read::Nothing => continue,
+            check::Read::Unknown => {
+                unknown += 1;
+                continue;
+            }
+        };
+        found += 1;
+        // The name for the results. An escaped one stays on its line, so a
+        // name cannot look like the result of another file.
+        let (text, escaped) = check::escape(&line.name.to_string_lossy(), cfg!(windows));
+        let name = format!("{}{text}", if escaped { "\\" } else { "" });
+        let file = match File::open(base.join(&line.name)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && args.ignore_missing => continue,
+            Err(e) => {
+                println!("{name}: FAILED to open ({e})");
+                count.missing += 1;
+                continue;
+            }
+        };
+        match digest_of(file, line.algorithm) {
+            Ok(digest) if digest == line.digest => {
+                count.checked += 1;
+                if !args.quiet {
+                    println!("{name}: OK");
+                }
+            }
+            Ok(_) => {
+                println!("{name}: FAILED");
+                count.checked += 1;
+                count.bad += 1;
+            }
+            Err(e) => {
+                println!("{name}: FAILED to read ({e})");
+                count.missing += 1;
+            }
+        }
+    }
+    if unknown > 0 {
+        eprintln!(
+            "att: WARNING: {unknown} lines of {list} are not checksum lines, and att did not check them"
+        );
+    }
+    if found == 0 {
+        bail!("{list} holds no line of a checksum");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// A new folder for one test, which goes away with the test.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("att-hash-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            Folder(path)
+        }
+
+        fn write(&self, name: &str, bytes: impl AsRef<[u8]>) -> String {
+            let path = self.0.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path.to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sum(bytes: &[u8]) -> String {
+        digest_of(bytes, Algorithm::Sha256).unwrap()
+    }
+
+    /// The exit code of `att hash -c` for these lists.
+    fn check(lists: &[&str]) -> i32 {
+        run(Args {
+            files: lists.iter().map(|l| (*l).to_owned()).collect(),
+            algorithm: Algorithm::Sha256,
+            check: true,
+            quiet: false,
+            ignore_missing: false,
+        })
+        .unwrap_or(1)
+    }
+
+    #[test]
+    fn a_list_with_a_byte_order_mark_finds_a_changed_first_file() {
+        let folder = Folder::new("bom");
+        folder.write("a", "changed");
+        folder.write("b", "two");
+        let text = format!("\u{feff}{}  a\n{}  b\n", sum(b"one"), sum(b"two"));
+        assert_eq!(check(&[&folder.write("SUMS", text)]), 2);
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_read_does_not_hide_a_changed_file() {
+        let folder = Folder::new("folder");
+        std::fs::create_dir(folder.0.join("dir")).unwrap();
+        folder.write("b", "changed");
+        let text = format!("{}  dir\n{}  b\n", sum(b"x"), sum(b"two"));
+        assert_eq!(check(&[&folder.write("SUMS", text)]), 2);
+        let text = format!("{}  dir\n", sum(b"x"));
+        assert_eq!(check(&[&folder.write("SUMS", text)]), 1);
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_does_not_hide_the_next_list() {
+        let folder = Folder::new("lists");
+        folder.write("b", "changed");
+        let bad = folder.write("BAD", format!("{}  b\n", sum(b"two")));
+        let good = folder.write("GOOD", format!("{}  b\n", sum(b"changed")));
+        let empty = folder.write("EMPTY", "no checksum here\n");
+        let missing = folder.0.join("missing").to_string_lossy().into_owned();
+        let dir = folder.0.to_string_lossy().into_owned();
+        for first in [&missing, &empty, &dir] {
+            assert_eq!(check(&[first, &bad]), 2, "{first}");
+            assert_eq!(check(&[first, &good]), 1, "{first}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf_8_does_not_stop_the_list() {
+        let folder = Folder::new("latin");
+        folder.write("b", "changed");
+        let mut text = format!("{}  caf", sum(b"x")).into_bytes();
+        text.extend(b"\xe9\n");
+        text.extend(format!("{}  b\n", sum(b"two")).bytes());
+        assert_eq!(check(&[&folder.write("SUMS", text)]), 2);
+    }
+
+    #[test]
+    fn a_list_in_utf_16_is_read() {
+        let folder = Folder::new("utf16");
+        folder.write("a", "one");
+        folder.write("b", "changed");
+        for (second, code) in [("two", 2), ("changed", 0)] {
+            let text = format!(
+                "\u{feff}{}  a\r\n{}  b\r\n",
+                sum(b"one"),
+                sum(second.as_bytes())
+            );
+            let little: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let big: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            assert_eq!(check(&[&folder.write("LE", little)]), code);
+            assert_eq!(check(&[&folder.write("BE", big)]), code);
+        }
+    }
 }

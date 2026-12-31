@@ -58,6 +58,8 @@ pub(crate) struct Report {
     pub(crate) path: String,
     pub(crate) total: u64,
     pub(crate) entries: Vec<Entry>,
+    /// The count of the entries that --top leaves out.
+    pub(crate) hidden: usize,
 }
 
 /// What the walk needs to know about a file.
@@ -160,6 +162,7 @@ pub fn run(args: Args) -> Result<i32> {
             path: path.display().to_string(),
             total: tally.total,
             entries: tally.largest(args.top),
+            hidden: tally.hidden(args.top),
         });
     }
     if args.json {
@@ -185,6 +188,12 @@ pub fn run(args: Args) -> Result<i32> {
             rows.push(vec![size(report.total), format!("{} (total)", report.path)]);
         }
         crate::table::print(&["SIZE", "PATH"], &rows);
+        for report in reports.iter().filter(|r| r.hidden > 0) {
+            println!(
+                "{} smaller entries of {} are not in the list. -n 0 lists each one.",
+                report.hidden, report.path
+            );
+        }
     }
     // Exit code 1 says that some entries could not be read, as du gives it.
     Ok(if errors > 0 { 1 } else { 0 })

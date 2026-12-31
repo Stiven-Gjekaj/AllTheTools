@@ -85,7 +85,7 @@ fn df() {
 
 #[test]
 fn du() {
-    holds::<tools::du::Report>(&["path", "total", "entries"]);
+    holds::<tools::du::Report>(&["path", "total", "entries", "hidden"]);
     holds::<tools::du::tally::Entry>(&["path", "size", "folder"]);
 }
 
@@ -256,6 +256,8 @@ fn probe() {
         "usable",
         "blocks_written",
         "not_restored",
+        "bad",
+        "lost",
     ]);
 }
 

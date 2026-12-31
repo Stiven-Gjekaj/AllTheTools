@@ -44,6 +44,14 @@ card. These tests wait for a person with the hardware, and
 | `att notify` on a Linux desktop | Linux | the notification shows, with `notify-send` and with `gdbus` |
 | `att trash` on a desktop | Linux, Windows | the file manager shows the file in the trash, and puts it back |
 
+One change waits for a person with Windows and a USB drive that can be erased:
+
+- `att flash` on Windows clears the first MiB and the two copies of the old
+  partition table, writes the first part of the image last, and keeps the
+  drive read-only until the check is done. It then stops Windows from a change
+  to the drive during the check. A wrong step can erase data, so it does not
+  go into a release without that test.
+
 ## 2. Closer to the API of the host
 
 Some tools run a command of the host where an API exists, because the API is

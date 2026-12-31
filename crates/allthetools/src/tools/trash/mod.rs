@@ -51,6 +51,14 @@ fn absolute(path: &Path) -> std::io::Result<PathBuf> {
 pub fn run(args: Args) -> Result<i32> {
     let mut failed = false;
     for path in &args.paths {
+        if parse::no_name(path.as_os_str().as_encoded_bytes(), cfg!(windows)) {
+            eprintln!(
+                "att: {} has no name of its own, so att does not move it. Give the name of the folder",
+                path.display()
+            );
+            failed = true;
+            continue;
+        }
         if std::fs::symlink_metadata(path).is_err() {
             if !args.force {
                 eprintln!("att: {} does not exist", path.display());

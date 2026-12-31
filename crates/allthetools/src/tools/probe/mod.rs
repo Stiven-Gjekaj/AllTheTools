@@ -9,9 +9,20 @@
 //! It writes to a few hundred blocks of the drive, and it writes back what was
 //! there before. algo.rs says what the test finds and what it can miss.
 
+use std::io::Write;
+
 use anyhow::Result;
 
 pub mod algo;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as host;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as host;
 
 use crate::rawdev::{self, guard};
 
@@ -45,9 +56,12 @@ pub fn run(args: Args) -> Result<i32> {
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(1);
     let quiet = args.json;
-    let outcome = algo::probe(drive.as_mut(), nonce, &mut |step| {
+    host::guard();
+    let outcome = algo::probe(drive.as_mut(), nonce, &host::stopped, &mut |step| {
         if !quiet {
-            eprintln!("att probe: {step}...");
+            // eprintln! panics when the terminal is closed, and a panic here
+            // loses the copies of the blocks.
+            let _ = writeln!(std::io::stderr(), "att probe: {step}...");
         }
     })?;
     drop(drive);
@@ -57,8 +71,8 @@ pub fn run(args: Args) -> Result<i32> {
     } else {
         print(&outcome);
     }
-    // Exit code 2 says that the test ran and found a fake.
-    Ok(if outcome.fake() { 2 } else { 0 })
+    // Exit code 2 says that the test ran and found a problem.
+    Ok(if outcome.good() { 0 } else { 2 })
 }
 
 fn print(outcome: &algo::Outcome) {
@@ -69,6 +83,10 @@ fn print(outcome: &algo::Outcome) {
             crate::size::grouped(bytes)
         )
     };
+    // The loss of data comes first, because the person must act on it.
+    if !outcome.lost.is_empty() {
+        println!("{}.", algo::describe_lost(&outcome.lost));
+    }
     println!("Announced size  {}", size(outcome.announced));
     println!("Usable size     {}", size(outcome.usable));
     if outcome.fake() {
@@ -76,19 +94,24 @@ fn print(outcome: &algo::Outcome) {
             "Result          FAKE. The drive keeps data in the first {} only, and it loses each write past that.",
             crate::size::decimal(outcome.usable)
         );
+    } else if !outcome.bad.is_empty() {
+        println!(
+            "Result          BAD BLOCKS. The drive is not a fake that drops writes or that wraps at a power of two, but it refused some blocks."
+        );
     } else {
         println!(
             "Result          The drive kept each marker. It is not a fake that drops writes or that wraps at a power of two."
+        );
+    }
+    if !outcome.bad.is_empty() {
+        println!(
+            "Bad blocks      {} blocks of 4096 bytes refused a read or a write. The first is at byte {}. `att surface` names each bad sector.",
+            outcome.bad.len(),
+            crate::size::grouped(outcome.bad[0])
         );
     }
     println!(
         "Restore         Wrote back {} blocks of 4096 bytes.",
         outcome.blocks_written
     );
-    if outcome.not_restored > 0 {
-        println!(
-            "                {} blocks inside the usable size did not read back their data.",
-            outcome.not_restored
-        );
-    }
 }

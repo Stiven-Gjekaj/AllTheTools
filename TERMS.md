@@ -41,10 +41,10 @@ Most tools of the Software only read.
 These tools change data or state:
 
 - `att probe` writes to a drive. It reads each block before it writes, and it
-  writes the block back at the end. A drive that fails, a cable that comes
-  loose, or a stop of the computer during a run can leave the drive without
-  that data. A fake drive can also lose data that it already held, because
-  that is what makes it fake.
+  writes the block back at the end, or when you stop it with Ctrl-C. A drive
+  that fails, a cable that comes loose, or a stop of the computer during a run
+  can leave the drive without that data. A fake drive can also lose data that
+  it already held, because that is what makes it fake.
 - `att surface --write` writes to each block of a drive, and erases the drive.
 - `att flash` writes an image over the start of a drive, and erases what the
   drive held.

@@ -23,6 +23,23 @@ pub trait Blocks {
     fn sync(&mut self) -> io::Result<()>;
 }
 
+/// True for the errors that say that the drive is no longer there. A bad
+/// sector gives another error, such as EIO.
+pub fn gone(error: &io::Error) -> bool {
+    let codes: &[i32] = if cfg!(windows) {
+        // ERROR_DEV_NOT_EXIST, ERROR_NO_SUCH_DEVICE, ERROR_NO_MEDIA_IN_DRIVE
+        // and ERROR_DEVICE_NOT_CONNECTED.
+        &[55, 433, 1112, 1167]
+    } else if cfg!(target_os = "linux") {
+        // ENXIO, ENODEV and ENOMEDIUM.
+        &[6, 19, 123]
+    } else {
+        // ENXIO and ENODEV.
+        &[6, 19]
+    };
+    error.raw_os_error().is_some_and(|c| codes.contains(&c))
+}
+
 /// A buffer with an address that is a multiple of 4096. A read or a write
 /// with no cache of the host needs such an address on Linux and Windows.
 pub struct Aligned {
@@ -183,6 +200,16 @@ mod tests {
             assert_eq!(buffer.len(), len);
             assert!(buffer.iter().all(|b| *b == 0));
         }
+    }
+
+    #[test]
+    fn a_bad_sector_does_not_say_that_the_drive_is_gone() {
+        // Code 5 is EIO on Unix, and 23 is ERROR_CRC on Windows.
+        let bad = if cfg!(windows) { 23 } else { 5 };
+        assert!(!gone(&io::Error::from_raw_os_error(bad)));
+        assert!(!gone(&io::Error::other("bad sector")));
+        let away = if cfg!(windows) { 1167 } else { 6 };
+        assert!(gone(&io::Error::from_raw_os_error(away)));
     }
 
     #[test]

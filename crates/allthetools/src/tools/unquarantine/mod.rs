@@ -45,7 +45,9 @@ pub fn run(args: Args) -> Result<i32> {
     let mut paths = Vec::new();
     let mut failed = false;
     for path in &args.paths {
-        if let Err(e) = collect(path, args.recursive, &mut paths) {
+        let mut errors = Vec::new();
+        collect(path, args.recursive, &mut paths, &mut errors);
+        for (path, e) in errors {
             eprintln!("att unquarantine: {}: {e}", path.display());
             failed = true;
         }
@@ -93,19 +95,111 @@ pub fn run(args: Args) -> Result<i32> {
     Ok(if failed { 1 } else { 0 })
 }
 
-/// The path, and with `recursive` each path inside it. A link to a directory
-/// is not followed, so a loop of links cannot hold the walk.
-fn collect(path: &Path, recursive: bool, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    let meta = std::fs::symlink_metadata(path)?;
-    out.push(path.to_path_buf());
-    if recursive && meta.is_dir() {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(path)?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .collect();
-        entries.sort();
+/// The path, and with `recursive` each path inside it. A link inside is left
+/// out, because the mark of its target is on a file that the person did not
+/// name. A folder or an entry that cannot be read goes to `errors`, and the
+/// walk continues.
+fn collect(
+    path: &Path,
+    recursive: bool,
+    out: &mut Vec<PathBuf>,
+    errors: &mut Vec<(PathBuf, std::io::Error)>,
+) {
+    if let Err(e) = std::fs::symlink_metadata(path) {
+        errors.push((path.to_path_buf(), e));
+        return;
+    }
+    let mut waiting = vec![path.to_path_buf()];
+    while let Some(path) = waiting.pop() {
+        out.push(path.clone());
+        if !recursive || !path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        let entries = match std::fs::read_dir(&path) {
+            Ok(entries) => entries,
+            Err(e) => {
+                errors.push((path, e));
+                continue;
+            }
+        };
+        let mut inside = Vec::new();
         for entry in entries {
-            collect(&entry, true, out)?;
+            match entry.and_then(|e| Ok((e.file_type()?, e.path()))) {
+                Ok((kind, _)) if kind.is_symlink() => {}
+                Ok((_, entry)) => inside.push(entry),
+                Err(e) => errors.push((path.clone(), e)),
+            }
+        }
+        // The last one of the list is the next one of the walk.
+        inside.sort_by(|a, b| b.cmp(a));
+        waiting.append(&mut inside);
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    /// A new folder for one test, which goes away with the test.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let name = format!("att-unquarantine-{}-{name}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            Folder(path)
         }
     }
-    Ok(())
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The names of the paths and of the errors, without the folder.
+    fn walk(path: &Path, base: &Path) -> (Vec<String>, Vec<String>) {
+        let (mut out, mut errors) = (Vec::new(), Vec::new());
+        collect(path, true, &mut out, &mut errors);
+        let name = |p: &Path| p.strip_prefix(base).unwrap().display().to_string();
+        (
+            out.iter().map(|p| name(p)).collect(),
+            errors.iter().map(|(p, _)| name(p)).collect(),
+        )
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_does_not_stop_the_walk() {
+        let folder = Folder::new("locked");
+        let locked = folder.0.join("tree/locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(folder.0.join("tree/a"), "").unwrap();
+        std::fs::write(folder.0.join("tree/z"), "").unwrap();
+        std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o000)).unwrap();
+        // The user root reads each folder, so there is nothing to test.
+        let root = std::fs::read_dir(&locked).is_ok();
+        let (paths, errors) = walk(&folder.0.join("tree"), &folder.0);
+        std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o700)).unwrap();
+        assert_eq!(paths, ["tree", "tree/a", "tree/locked", "tree/z"]);
+        if !root {
+            assert_eq!(errors, ["tree/locked"]);
+        }
+    }
+
+    #[test]
+    fn a_link_inside_is_left_out_and_a_named_link_is_not() {
+        let folder = Folder::new("links");
+        std::fs::create_dir(folder.0.join("tree")).unwrap();
+        std::fs::write(folder.0.join("outside"), "").unwrap();
+        symlink("../outside", folder.0.join("tree/link")).unwrap();
+        symlink("nowhere", folder.0.join("tree/dangling")).unwrap();
+        symlink("outside", folder.0.join("named")).unwrap();
+        let (paths, errors) = walk(&folder.0.join("tree"), &folder.0);
+        assert_eq!(paths, ["tree"]);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(walk(&folder.0.join("named"), &folder.0).0, ["named"]);
+    }
 }

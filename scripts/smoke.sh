@@ -334,6 +334,13 @@ step whoholds "$hold_dir/held.txt"
     kill "$holder" 2>/dev/null || true
     exit 1
 }
+# A folder gives the holders of each file in it.
+step whoholds "$hold_dir"
+"$ATT" whoholds --json "$hold_dir" | grep -qi "python" || {
+    echo "att whoholds did not find the process that holds a file of the folder" >&2
+    kill "$holder" 2>/dev/null || true
+    exit 1
+}
 kill "$holder" 2>/dev/null || true
 wait "$holder" 2>/dev/null || true
 rm -rf "$hold_dir"
@@ -470,6 +477,15 @@ if [ -n "${CI:-}" ]; then
     test ! -e "$trash_dir/trash me.txt"
     if [ "$(uname -s)" = Linux ]; then
         ls ~/.local/share/Trash/info/ "$trash_dir"/../.Trash-* 2>/dev/null || true
+        # A link to a folder of another volume is in the path. /dev/shm is a
+        # volume of its own, so its trash is at its top.
+        shm_dir="$(mktemp -d /dev/shm/att.XXXXXX)"
+        echo "att smoke" > "$shm_dir/behind a link.txt"
+        ln -s "$shm_dir" "$trash_dir/link"
+        step trash -v "$trash_dir/link/behind a link.txt"
+        test ! -e "$shm_dir/behind a link.txt"
+        test -e "/dev/shm/.Trash-$(id -u)/files/behind a link.txt"
+        rm -rf "$shm_dir" "/dev/shm/.Trash-$(id -u)"
     fi
     if "$ATT" trash "$trash_dir/no such file" 2>/dev/null; then
         echo "att trash took a path that does not exist" >&2

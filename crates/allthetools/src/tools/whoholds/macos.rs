@@ -36,8 +36,9 @@ pub fn holders(target: &Path) -> Result<Vec<Holder>> {
         .stderr(Stdio::null())
         .output()
         .context("could not start lsof")?;
-    // lsof gives exit code 1 when no process holds the path.
-    if !out.status.success() && !out.stdout.is_empty() {
+    // lsof gives exit code 1 when no process holds the path. With +D it gives
+    // 1 also when it found one, so an answer counts more than the code.
+    if out.stdout.is_empty() && !matches!(out.status.code(), Some(0 | 1)) {
         bail!("lsof failed ({})", out.status);
     }
     Ok(parse::lsof(&String::from_utf8_lossy(&out.stdout)))

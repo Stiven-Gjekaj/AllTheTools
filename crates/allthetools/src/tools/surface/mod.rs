@@ -8,12 +8,12 @@
 
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 pub mod scan;
 
 use crate::progress::Progress;
-use crate::rawdev::{self, guard};
+use crate::rawdev::{self, Target, guard};
 
 /// Read each sector of a drive, and name the sectors that fail.
 #[derive(Debug, clap::Args)]
@@ -39,9 +39,26 @@ pub struct Args {
     pub json: bool,
 }
 
+/// The bytes at the end of a file that are not a whole sector. A file with
+/// no whole sector is an error, because the scan would read nothing.
+fn tail(target: &Target) -> Result<u64> {
+    let Target::File(path) = target else {
+        return Ok(0);
+    };
+    let len = std::fs::metadata(path)?.len();
+    if len < 512 {
+        bail!(
+            "{} has {len} bytes, and a sector has 512. There is nothing to scan",
+            path.display()
+        );
+    }
+    Ok(len % 512)
+}
+
 pub fn run(args: Args) -> Result<i32> {
     let slow = crate::time::duration(&args.slow)?;
     let target = rawdev::find(&args.target)?;
+    let tail = tail(&target)?;
     let options = scan::Options {
         slow: if slow.is_zero() { Duration::MAX } else { slow },
         ..scan::Options::default()
@@ -65,13 +82,18 @@ pub fn run(args: Args) -> Result<i32> {
     } else {
         let mut drive = rawdev::open(&target, false)?;
         let mut progress = Progress::new("read");
-        scan::read(drive.as_mut(), &options, &mut |d, t| progress.update(d, t))
+        scan::read(drive.as_mut(), &options, &mut |d, t| progress.update(d, t))?
     };
 
     if args.json {
         println!("{}", serde_json::to_string(&report)?);
     } else {
         print(&report, &target.describe(), args.write);
+    }
+    if tail > 0 {
+        eprintln!(
+            "att: WARNING: the last {tail} bytes are not a whole sector, and att did not scan them"
+        );
     }
     // Exit code 2 says that the scan ran and found bad sectors.
     Ok(if report.bad_count > 0 { 2 } else { 0 })
@@ -113,5 +135,31 @@ fn print(report: &scan::Report, target: &str, write: bool) {
         for (offset, ms) in &report.slow {
             println!("    at byte {}: {ms} ms", crate::size::grouped(*offset));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The result of `tail` for a file with this many bytes.
+    fn tail_of(len: usize) -> Result<u64> {
+        let path = std::env::temp_dir().join(format!("att-surface-{}-{len}", std::process::id()));
+        std::fs::write(&path, vec![0u8; len]).unwrap();
+        let result = tail(&Target::File(path.clone()));
+        std::fs::remove_file(&path).unwrap();
+        result
+    }
+
+    #[test]
+    fn a_file_with_no_whole_sector_is_refused() {
+        assert!(tail_of(0).is_err());
+        assert!(tail_of(511).is_err());
+    }
+
+    #[test]
+    fn the_bytes_after_the_last_whole_sector_are_counted() {
+        assert_eq!(tail_of(612).unwrap(), 100);
+        assert_eq!(tail_of(1024).unwrap(), 0);
     }
 }
