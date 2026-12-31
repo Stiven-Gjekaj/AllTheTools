@@ -23,7 +23,8 @@
 //!    that the block can wrap to: the block modulo each power of two. The
 //!    block is good only when its own marker is still there.
 //! 5. It writes each copy back, from the highest block to the lowest, so
-//!    the real blocks get the last write.
+//!    the real blocks get the last write. It does this also when a step
+//!    before it fails, because the copies are only in memory.
 //!
 //! A drive that wraps at a size that is no power of two can put a marker on
 //! a block that is not a sample. That block loses its data. The test can
@@ -36,6 +37,7 @@
 //! drives in memory, and no test opens a real drive.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io;
 
 use serde::Serialize;
@@ -65,6 +67,69 @@ impl Outcome {
     pub fn fake(&self) -> bool {
         self.usable < self.announced
     }
+}
+
+/// A test that did not come to its end. The copies went back before this
+/// error comes out.
+#[derive(Debug)]
+pub struct Failure {
+    /// What stopped the test.
+    pub cause: io::Error,
+    /// The blocks that got their copy back.
+    pub restored: usize,
+    /// The offset in bytes of each block that did not get its copy back.
+    pub lost: Vec<u64>,
+    /// The error of the last flush. The drive then did not say that the
+    /// copies are on the medium.
+    pub flush: Option<io::Error>,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the test did not end: {}. ", self.cause)?;
+        if !self.lost.is_empty() {
+            write!(f, "{}", describe_lost(&self.lost))?;
+        } else if let Some(e) = &self.flush {
+            write!(
+                f,
+                "The old data went back, but the drive did not confirm it: {e}"
+            )?;
+        } else if self.restored == 0 {
+            write!(f, "It wrote nothing to the drive")?;
+        } else {
+            write!(
+                f,
+                "Each of the {} blocks has its old data again",
+                self.restored
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Failure {}
+
+/// The blocks that lost their data, for a person. It names each one,
+/// because the person needs them to know which files are damaged.
+pub fn describe_lost(lost: &[u64]) -> String {
+    let offsets: Vec<String> = lost.iter().map(u64::to_string).collect();
+    format!(
+        "DATA IS LOST. {} of {BLOCK} bytes did not get the old data back, at byte {}",
+        if lost.len() == 1 {
+            "1 block".to_owned()
+        } else {
+            format!("{} blocks", lost.len())
+        },
+        offsets.join(", ")
+    )
+}
+
+/// What the restore did.
+struct Restored {
+    blocks: usize,
+    /// The offset in bytes of each block that does not hold its copy.
+    lost: Vec<u64>,
+    flush: io::Result<()>,
 }
 
 fn marker(nonce: u64, block: u64, buffer: &mut [u8]) {
@@ -129,6 +194,8 @@ struct Run<'a> {
     /// The copy of each block that the test wrote, from before its first
     /// write.
     copies: BTreeMap<u64, Vec<u8>>,
+    /// True after the first write. Before it, the drive needs no restore.
+    wrote: bool,
     buffer: Aligned,
 }
 
@@ -156,6 +223,7 @@ impl Run<'_> {
 
     fn write_marker(&mut self, block: u64) -> io::Result<()> {
         marker(self.nonce, block, &mut self.buffer);
+        self.wrote = true;
         self.drive.write_at(Self::offset(block), &self.buffer)
     }
 
@@ -183,31 +251,71 @@ impl Run<'_> {
         Ok(self.holds_marker(block))
     }
 
-    /// Write each copy back, from the highest block to the lowest, and count
-    /// the blocks under the usable size that do not read back their copy.
-    fn restore(&mut self, usable_blocks: u64) -> io::Result<usize> {
-        let copies = std::mem::take(&mut self.copies);
-        for (block, copy) in copies.iter().rev() {
-            self.buffer.copy_from_slice(copy);
-            self.drive.write_at(Self::offset(*block), &self.buffer)?;
+    /// Write one copy back. When the drive refuses the block, write it sector
+    /// by sector, so one bad sector does not cost the others.
+    fn put_back(&mut self, block: u64, copy: &[u8]) {
+        self.buffer.copy_from_slice(copy);
+        if self
+            .drive
+            .write_at(Self::offset(block), &self.buffer)
+            .is_ok()
+        {
+            return;
         }
-        self.drive.sync()?;
-        let mut wrong = 0;
-        for (block, copy) in &copies {
-            if *block >= usable_blocks {
-                continue;
+        let sector = (self.drive.sector() as usize).clamp(512, BLOCK as usize);
+        for at in (0..BLOCK as usize).step_by(sector) {
+            // The check that reads the block back finds a sector that fails.
+            let _ = self.drive.write_at(
+                Self::offset(block) + at as u64,
+                &self.buffer[at..at + sector],
+            );
+        }
+    }
+
+    fn holds(&mut self, block: u64, bytes: &[u8]) -> bool {
+        self.drive
+            .read_at(Self::offset(block), &mut self.buffer)
+            .is_ok()
+            && self.buffer[..] == bytes[..]
+    }
+
+    /// Write each copy back, from the highest block to the lowest, and find
+    /// the blocks under `limit` that do not read back their copy. No error
+    /// stops it, because each block that it can write back is data of the
+    /// person.
+    fn restore(&mut self, limit: u64) -> Restored {
+        if !self.wrote {
+            return Restored {
+                blocks: 0,
+                lost: Vec::new(),
+                flush: Ok(()),
+            };
+        }
+        let copies = std::mem::take(&mut self.copies);
+        let mut result = Restored {
+            blocks: copies.len(),
+            lost: Vec::new(),
+            flush: Ok(()),
+        };
+        // A second pass gets the blocks that failed only one time. It writes
+        // each block again, because a high block of a fake drive can land on
+        // a low one.
+        for _ in 0..2 {
+            for (block, copy) in copies.iter().rev() {
+                self.put_back(*block, copy);
             }
-            let ok = self
-                .drive
-                .read_at(Self::offset(*block), &mut self.buffer)
-                .is_ok()
-                && self.buffer[..] == copy[..];
-            if !ok {
-                wrong += 1;
+            result.flush = self.drive.sync();
+            result.lost = copies
+                .iter()
+                .filter(|(block, copy)| **block < limit && !self.holds(**block, copy))
+                .map(|(block, _)| Self::offset(*block))
+                .collect();
+            if result.lost.is_empty() && result.flush.is_ok() {
+                break;
             }
         }
         self.copies = copies;
-        Ok(wrong)
+        result
     }
 }
 
@@ -217,21 +325,61 @@ pub fn probe(
     drive: &mut dyn Blocks,
     nonce: u64,
     progress: &mut dyn FnMut(&str),
-) -> io::Result<Outcome> {
+) -> Result<Outcome, Failure> {
     let announced = drive.size() / BLOCK * BLOCK;
     let blocks = announced / BLOCK;
     if blocks == 0 {
-        return Err(io::Error::other(
-            "the drive is smaller than one block of 4096 bytes",
-        ));
+        return Err(Failure {
+            cause: io::Error::other("the drive is smaller than one block of 4096 bytes"),
+            restored: 0,
+            lost: Vec::new(),
+            flush: None,
+        });
     }
     let mut run = Run {
         drive,
         nonce,
         copies: BTreeMap::new(),
+        wrote: false,
         buffer: Aligned::new(BLOCK as usize),
     };
+    let found = search(&mut run, blocks, progress);
 
+    // The copies go back after a failure too. They are only in the memory of
+    // this process.
+    if run.wrote {
+        progress("write back the data");
+    }
+    let restored = run.restore(*found.as_ref().unwrap_or(&blocks));
+    match (found, restored.flush) {
+        (Ok(usable_blocks), Ok(())) => Ok(Outcome {
+            announced,
+            usable: usable_blocks * BLOCK,
+            blocks_written: restored.blocks,
+            not_restored: restored.lost.len(),
+        }),
+        (found, flush) => {
+            let (cause, flush) = match (found, flush) {
+                (Err(cause), flush) => (cause, flush.err()),
+                (Ok(_), Err(flush)) => {
+                    let cause = io::Error::new(flush.kind(), "the last flush failed");
+                    (cause, Some(flush))
+                }
+                (Ok(_), Ok(())) => unreachable!("the arm above takes a full success"),
+            };
+            Err(Failure {
+                cause,
+                restored: restored.blocks - restored.lost.len(),
+                lost: restored.lost,
+                flush,
+            })
+        }
+    }
+}
+
+/// Find the first block that does not keep its data, or the count of the
+/// blocks when each one does. The caller writes the copies back.
+fn search(run: &mut Run<'_>, blocks: u64, progress: &mut dyn FnMut(&str)) -> io::Result<u64> {
     progress("read the samples");
     let samples = samples(blocks);
     let mut usable: Vec<u64> = Vec::new();
@@ -264,8 +412,8 @@ pub fn probe(
         first_bad = Some(last);
     }
 
-    let usable_blocks = match first_bad {
-        None => blocks,
+    match first_bad {
+        None => Ok(blocks),
         Some(bad) => {
             progress("search for the edge");
             let mut low = samples
@@ -285,18 +433,9 @@ pub fn probe(
                     high = middle;
                 }
             }
-            low
+            Ok(low)
         }
-    };
-
-    progress("write back the data");
-    let not_restored = run.restore(usable_blocks)?;
-    Ok(Outcome {
-        announced,
-        usable: usable_blocks * BLOCK,
-        blocks_written: run.copies.len(),
-        not_restored,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -438,5 +577,161 @@ mod tests {
         assert_ne!(a, b);
         marker(2, 7, &mut b);
         assert_ne!(a, b);
+    }
+
+    /// What a faulty drive does with one write or one read.
+    #[derive(PartialEq)]
+    enum Act {
+        Obey,
+        Refuse,
+    }
+
+    /// A drive in memory that fails as the test says. Each function gets
+    /// the count of the calls before this one, and the bytes of the call.
+    struct Faulty {
+        inner: Memory,
+        writes: u64,
+        reads: u64,
+        no_flush: bool,
+        on_write: Box<dyn Fn(u64, std::ops::Range<u64>) -> Act>,
+        on_read: Box<dyn Fn(u64, std::ops::Range<u64>) -> Act>,
+    }
+
+    impl Faulty {
+        fn new(size: u64) -> Self {
+            Faulty {
+                inner: Memory::honest(size),
+                writes: 0,
+                reads: 0,
+                no_flush: false,
+                on_write: Box::new(|_, _| Act::Obey),
+                on_read: Box::new(|_, _| Act::Obey),
+            }
+        }
+    }
+
+    impl Blocks for Faulty {
+        fn size(&self) -> u64 {
+            self.inner.size()
+        }
+        fn sector(&self) -> u32 {
+            self.inner.sector()
+        }
+        fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+            self.reads += 1;
+            match (self.on_read)(self.reads - 1, offset..offset + buffer.len() as u64) {
+                Act::Refuse => Err(io::Error::other("the read failed")),
+                _ => self.inner.read_at(offset, buffer),
+            }
+        }
+        fn write_at(&mut self, offset: u64, buffer: &[u8]) -> io::Result<()> {
+            self.writes += 1;
+            match (self.on_write)(self.writes - 1, offset..offset + buffer.len() as u64) {
+                Act::Obey => self.inner.write_at(offset, buffer),
+                Act::Refuse => Err(io::Error::other("the write failed")),
+            }
+        }
+        fn sync(&mut self) -> io::Result<()> {
+            if self.no_flush {
+                return Err(io::Error::other("the flush failed"));
+            }
+            Ok(())
+        }
+    }
+
+    /// The offset of each block that does not hold its old data.
+    fn changed(before: &[u8], drive: &Faulty) -> Vec<u64> {
+        before
+            .chunks(BLOCK as usize)
+            .zip(drive.inner.data.chunks(BLOCK as usize))
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, _)| i as u64 * BLOCK)
+            .collect()
+    }
+
+    #[test]
+    fn a_marker_that_the_drive_refuses_leaves_each_block_with_its_data() {
+        let mut drive = Faulty::new(8 * MIB);
+        drive.on_write = Box::new(|_, at| {
+            if at.contains(&(4 * MIB)) {
+                Act::Refuse
+            } else {
+                Act::Obey
+            }
+        });
+        let before = drive.inner.data.clone();
+        let _ = probe(&mut drive, 1, &mut |_| {});
+        assert!(drive.writes > 0, "the test wrote to the drive");
+        assert_eq!(changed(&before, &drive), [0u64; 0]);
+    }
+
+    #[test]
+    fn a_block_that_cannot_go_back_does_not_stop_the_other_blocks() {
+        // The drive takes the 256 markers, and then block 4 MiB goes bad.
+        let mut drive = Faulty::new(8 * MIB);
+        drive.on_write = Box::new(|n, at| {
+            if n >= 256 && at.start < 4 * MIB + BLOCK && at.end > 4 * MIB {
+                Act::Refuse
+            } else {
+                Act::Obey
+            }
+        });
+        let before = drive.inner.data.clone();
+        let _ = probe(&mut drive, 1, &mut |_| {});
+        assert_eq!(changed(&before, &drive), [4 * MIB]);
+    }
+
+    #[test]
+    fn a_bad_sector_costs_only_its_own_sector() {
+        let mut drive = Faulty::new(8 * MIB);
+        drive.on_write = Box::new(|n, at| {
+            if n >= 256 && at.contains(&(4 * MIB + 512)) {
+                Act::Refuse
+            } else {
+                Act::Obey
+            }
+        });
+        let before = drive.inner.data.clone();
+        let _ = probe(&mut drive, 1, &mut |_| {});
+        let wrong: Vec<usize> = before
+            .chunks(512)
+            .zip(drive.inner.data.chunks(512))
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, _)| i * 512)
+            .collect();
+        assert_eq!(wrong, [4 * MIB as usize + 512]);
+    }
+
+    #[test]
+    fn the_error_names_each_block_that_did_not_get_its_data_back() {
+        // Marker 200 fails, and block 8 MiB minus 4096, which got the first
+        // marker, takes no more writes.
+        let mut drive = Faulty::new(8 * MIB);
+        drive.on_write = Box::new(|n, at| {
+            if n == 200 || (n > 200 && at.end > 8 * MIB - 32 * 1024) {
+                Act::Refuse
+            } else {
+                Act::Obey
+            }
+        });
+        let before = drive.inner.data.clone();
+        let error = probe(&mut drive, 1, &mut |_| {}).unwrap_err().to_string();
+        let lost = changed(&before, &drive);
+        assert_eq!(lost, [8 * MIB - 32 * 1024]);
+        assert!(error.contains("the write failed"), "{error}");
+        assert!(error.contains("1 block"), "{error}");
+        assert!(error.contains(&lost[0].to_string()), "{error}");
+    }
+
+    #[test]
+    fn a_failed_flush_puts_the_data_back_and_says_that_it_is_not_confirmed() {
+        let mut drive = Faulty::new(8 * MIB);
+        drive.no_flush = true;
+        let before = drive.inner.data.clone();
+        let error = probe(&mut drive, 1, &mut |_| {}).unwrap_err().to_string();
+        assert_eq!(changed(&before, &drive), [0u64; 0]);
+        assert!(error.contains("did not confirm"), "{error}");
     }
 }
