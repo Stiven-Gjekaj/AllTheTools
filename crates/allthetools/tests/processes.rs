@@ -142,3 +142,26 @@ fn whoport_writes_only_json_with_json() {
     assert_eq!(list[0]["port"], server.port);
     assert!(text(&out.stderr).contains("Stopped process"));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn whoport_gives_a_name_that_is_not_ascii_with_no_locale() {
+    let folder = std::env::temp_dir().join(format!("att-name-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let program = folder.join("srv \u{e9}");
+    std::fs::copy(this_binary(), &program).expect("a copy");
+    let mut command = Command::new(&program);
+    command.args(SERVER);
+    let server = server(command);
+    let out = Command::new(ATT)
+        .args(["whoport", "--json", &server.port.to_string()])
+        .env_remove("LANG")
+        .env_remove("LC_CTYPE")
+        .env("LC_ALL", "C")
+        .output()
+        .expect("att starts");
+    drop(server);
+    std::fs::remove_dir_all(&folder).expect("the folder goes away");
+    let list: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    assert_eq!(list[0]["process"], "srv \u{e9}");
+}

@@ -12,6 +12,8 @@ pub use super::unix::Process;
 pub fn sockets() -> Result<Vec<Socket>> {
     let out = Command::new("lsof")
         .args(["-nP", "-i", "-F", "pcftPnT"])
+        // With no locale, lsof writes each byte of `é` as \xc3\xa9.
+        .env("LC_ALL", "en_US.UTF-8")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
