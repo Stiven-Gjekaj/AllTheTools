@@ -267,7 +267,10 @@ pub fn lsof(text: &str) -> Vec<Socket> {
             'n' => {
                 if let Some(socket) = current.as_mut() {
                     let (local, remote) = match value.split_once("->") {
-                        Some((local, remote)) => (local, Some(remote.to_owned())),
+                        Some((local, remote)) => {
+                            let (address, port) = split_end(remote);
+                            (local, Some(join(&address, port)))
+                        }
                         None => (value, None),
                     };
                     let (address, port) = split_end(local);
@@ -289,6 +292,20 @@ pub fn lsof(text: &str) -> Vec<Socket> {
     out
 }
 
+/// The address with no interface inside it. The kernel of macOS puts the
+/// number of the interface into the second group of a link-local address, as
+/// `fe80:4::1`, and lsof shows the address in this form.
+fn plain(address: &str) -> String {
+    match address.parse::<Ipv6Addr>() {
+        Ok(v6) if v6.is_unicast_link_local() && v6.segments()[1] != 0 => {
+            let mut groups = v6.segments();
+            groups[1] = 0;
+            Ipv6Addr::from(groups).to_string()
+        }
+        _ => address.to_owned(),
+    }
+}
+
 /// `*:7000`, `127.0.0.1:5000` or `[::1]:5000` gives the address and the
 /// port. A port of `*` is 0.
 fn split_end(text: &str) -> (String, u16) {
@@ -297,7 +314,7 @@ fn split_end(text: &str) -> (String, u16) {
         None => return (text.to_owned(), 0),
     };
     let address = address.trim_start_matches('[').trim_end_matches(']');
-    (address.to_owned(), port.parse().unwrap_or(0))
+    (plain(address), port.parse().unwrap_or(0))
 }
 
 /// The name of a TCP state of Windows, from MIB_TCP_STATE.
@@ -480,9 +497,11 @@ n*:3722
         let connected = &sockets[1];
         assert_eq!(connected.port, 49152);
         assert_eq!(connected.state.as_deref(), Some("ESTABLISHED"));
+        // The kernel puts the interface, here c, into the address.
+        assert_eq!(connected.address, "fe80::9f:1497:dfea:4b4f");
         assert_eq!(
             connected.remote.as_deref(),
-            Some("[fe80:c::1f:3475:600e:e0ea]:49808")
+            Some("[fe80::1f:3475:600e:e0ea]:49808")
         );
         let udp = &sockets[2];
         assert_eq!(udp.proto, Proto::Udp);
