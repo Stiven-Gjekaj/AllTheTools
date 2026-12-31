@@ -13,7 +13,7 @@ set -euo pipefail
 USAGE="usage: homebrew-formula.sh <version> <SHA256SUMS> [base-url]"
 VERSION="${1:?$USAGE}"
 SUMS="${2:?$USAGE}"
-BASE="${3:-https://github.com/Stiven-Gjekaj/AllTheTools/releases/download/v${VERSION}}"
+BASE="${3:-https://github.com/ZeroWarnings/AllTheTools/releases/download/v${VERSION}}"
 SCRIPT="homebrew-formula.sh"
 source "$(dirname "$0")/lib-digest.sh"
 
@@ -27,7 +27,7 @@ cat <<FORMULA
 # from the SHA256SUMS of the release. Change the script, and not this file.
 class Allthetools < Formula
   desc "${DESCRIPTION}"
-  homepage "https://github.com/Stiven-Gjekaj/AllTheTools"
+  homepage "https://github.com/ZeroWarnings/AllTheTools"
   license "GPL-3.0-or-later"
 
   on_macos do

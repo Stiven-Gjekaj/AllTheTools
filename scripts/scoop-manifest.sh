@@ -13,7 +13,7 @@ set -euo pipefail
 USAGE="usage: scoop-manifest.sh <version> <SHA256SUMS> [base-url]"
 VERSION="${1:?$USAGE}"
 SUMS="${2:?$USAGE}"
-BASE="${3:-https://github.com/Stiven-Gjekaj/AllTheTools/releases/download/v${VERSION}}"
+BASE="${3:-https://github.com/ZeroWarnings/AllTheTools/releases/download/v${VERSION}}"
 SCRIPT="scoop-manifest.sh"
 source "$(dirname "$0")/lib-digest.sh"
 
@@ -22,13 +22,13 @@ ARM64="$(digest "att-${VERSION}-aarch64-pc-windows-msvc.exe")"
 
 # The address of a later release, for the autoupdate of Scoop. Scoop puts the
 # version where $version stands, and it hashes the file itself.
-LATER='https://github.com/Stiven-Gjekaj/AllTheTools/releases/download/v$version/att-$version'
+LATER='https://github.com/ZeroWarnings/AllTheTools/releases/download/v$version/att-$version'
 
 cat <<MANIFEST
 {
     "version": "${VERSION}",
     "description": "${DESCRIPTION}",
-    "homepage": "https://github.com/Stiven-Gjekaj/AllTheTools",
+    "homepage": "https://github.com/ZeroWarnings/AllTheTools",
     "license": "GPL-3.0-or-later",
     "notes": "att link makes the familiar names, such as lsusb and f3probe, run att. att probe and att surface need a shell that runs as Administrator.",
     "architecture": {

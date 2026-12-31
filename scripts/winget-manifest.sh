@@ -17,7 +17,7 @@ USAGE="usage: winget-manifest.sh <version> <SHA256SUMS> <directory> [base-url]"
 VERSION="${1:?$USAGE}"
 SUMS="${2:?$USAGE}"
 OUT="${3:?$USAGE}"
-BASE="${4:-https://github.com/Stiven-Gjekaj/AllTheTools/releases/download/v${VERSION}}"
+BASE="${4:-https://github.com/ZeroWarnings/AllTheTools/releases/download/v${VERSION}}"
 SCRIPT="winget-manifest.sh"
 source "$(dirname "$0")/lib-digest.sh"
 
@@ -65,11 +65,11 @@ PackageVersion: ${VERSION}
 PackageLocale: en-US
 Publisher: Stiven Gjekaj
 PublisherUrl: https://github.com/Stiven-Gjekaj
-PrivacyUrl: https://github.com/Stiven-Gjekaj/AllTheTools/blob/main/PRIVACY.md
+PrivacyUrl: https://github.com/ZeroWarnings/AllTheTools/blob/main/PRIVACY.md
 PackageName: AllTheTools
-PackageUrl: https://github.com/Stiven-Gjekaj/AllTheTools
+PackageUrl: https://github.com/ZeroWarnings/AllTheTools
 License: GPL-3.0-or-later
-LicenseUrl: https://github.com/Stiven-Gjekaj/AllTheTools/blob/v${VERSION}/LICENSE
+LicenseUrl: https://github.com/ZeroWarnings/AllTheTools/blob/v${VERSION}/LICENSE
 ShortDescription: ${DESCRIPTION}
 Description: One command, att, that gives tools that Windows does not ship, with the same options on macOS and on Linux. It lists USB and PCI devices and drives, finds the real size of a fake flash drive, scans a drive for bad sectors, reads sensors and the battery, finds the process of a port or of a file, keeps the system awake, measures the network, and more.
 Tags:

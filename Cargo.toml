@@ -7,7 +7,7 @@ version = "1.1.0"
 edition = "2024"
 rust-version = "1.97"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/Stiven-Gjekaj/AllTheTools"
+repository = "https://github.com/ZeroWarnings/AllTheTools"
 authors = ["Stiven Gjekaj <stivenagostingjekaj@gmail.com>"]
 
 # Each version is exact. A new version of a dependency is a commit of its own,
