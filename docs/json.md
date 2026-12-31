@@ -77,6 +77,7 @@ A list with one report for each path.
 | `path` | string | The path as the person gave it |
 | `total` | number | The size of the path and all that it holds |
 | `entries` | list | The largest entries, the largest first |
+| `hidden` | number | The count of the entries that `--top` leaves out |
 
 An entry:
 
@@ -116,7 +117,9 @@ One object.
 | `announced` | number | The size that the drive reports |
 | `usable` | number | The size that keeps data |
 | `blocks_written` | number | The blocks that the test wrote |
-| `not_restored` | number | The blocks that the test could not write back. Zero after a run that completed |
+| `not_restored` | number | The blocks that did not get their old data back. A value above zero gives exit code 2 |
+| `bad` | list of numbers | The offset of each block that refused a read or a write |
+| `lost` | list of numbers | The offset of each block that `not_restored` counts |
 
 ### `att surface --json`
 

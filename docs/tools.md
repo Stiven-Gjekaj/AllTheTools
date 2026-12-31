@@ -107,13 +107,20 @@ by sector, so the report names each bad sector. A chunk that takes longer than
 reads each sector back and compares it, as `badblocks -w` does. That erases the
 drive.
 
+A drive that goes away during the scan is an error with exit code 1, and not a
+drive with bad sectors. `--write` also stops with an error when the drive
+refuses each write to its first 8 MiB, because such a drive is read-only or
+broken.
+
 | Host | Device | Privilege |
 | :-- | :-- | :-- |
 | Linux | `/dev/sdX` with `O_DIRECT`, and `O_EXCL` for a write | root |
 | macOS | `/dev/rdiskN`, the raw node, which has no cache | root, or the owner of a disk image |
 | Windows | `\\.\PhysicalDriveN` with no buffering; for a write, each volume locked and the drive offline | Administrator |
 
-It also takes an image file, which needs no privilege.
+It also takes an image file, which needs no privilege. The file needs at least
+one sector of 512 bytes, and a warning gives the bytes after the last whole
+sector, which the scan does not read.
 
 Tested: unit tests against drives in memory with bad sectors, a drive that
 drops writes, and a drive that wraps. CI reads and writes an image file on the
@@ -128,6 +135,16 @@ marker to each one from the highest to the lowest, reads each one back, and
 then searches for the edge between the good blocks and the bad ones. At the
 end it writes each copy back, from the highest block to the lowest.
 
+It writes the copies back also after an error, and after Ctrl-C or another
+signal that asks it to stop. It then reads each block to check it, and tries a
+block that failed again. When a block does not get its old data back, the tool
+names it, and the exit code is 2, or 1 when the test itself did not complete.
+The copies are in memory only. So a drive that a person pulls out, a stop of
+the computer, or a `kill -9` still loses the data of the sample blocks.
+
+A block that refuses a read or a write is a bad block. The tool names it and
+gives exit code 2, and it does not call the drive a fake for it.
+
 It finds a fake that drops each write past its real size, and a fake that
 wraps at a power of two, which is how most fakes fail. It can miss a fake that
 wraps at another size, and a fake with a large cache. f3probe has the same two
@@ -136,7 +153,8 @@ much longer and erases the drive.
 
 The privilege and the devices are those of `att surface`.
 
-Tested: unit tests against fake drives in memory: drives that drop, drives
+Tested: unit tests against fake drives in memory, and against drives with bad
+blocks and drives that fail during the test: drives that drop, drives
 that wrap at a power of two, and drives that wrap at another size. For each one
 that the test finds, it gives the real size to the block, and an honest drive
 keeps each byte. CI probes an image of random bytes on the three hosts, and a
@@ -159,7 +177,8 @@ person types the name of the drive.
 It refuses an image that is on a volume of the target, and an archive such as
 `.gz`, `.xz`, `.zst`, `.bz2` or `.zip`, which it finds by the first bytes of
 the file. Exit code 2 says that a byte read back wrong. A fake drive does
-that, and `att probe` then finds its real size.
+that, and `att probe` then finds its real size. An image that becomes shorter
+during the write or the check is an error.
 
 Tested: unit tests against drives in memory: an honest drive, a drive that is
 too small, and a fake drive that wraps. CI writes an image to a file on the
@@ -192,7 +211,8 @@ largest first. On Linux and macOS a size is the space on the disk, as `du`
 counts it, and a file with more than one hard link counts one time.
 `--apparent-size` counts the length of each file. Windows gives the length of
 each file. It does not follow a symbolic link, and `-x` stays on one volume.
-An entry that it cannot read gives a warning and exit code 1, as `du` does.
+An entry that it cannot read gives a warning and exit code 1, as `du` does. A
+last line gives the count of the entries that `--top` leaves out.
 
 Tested: unit tests of the sums. CI adds up a folder of known sizes on the
 three hosts. Hardware: macOS, against `du -sk` to the KiB.
@@ -471,7 +491,8 @@ desktop.**
 | Windows | the stream `Zone.Identifier` |
 
 `--check` says what each mark holds, such as the program or the address of the
-download, and it removes nothing.
+download, and it removes nothing. `-r` leaves out the links inside a folder, and
+it continues after a folder that it cannot read.
 
 Tested: CI puts a mark on a file with the tool of each host, and removes it.
 Hardware: macOS.
@@ -532,6 +553,9 @@ link goes to the trash, and not the file that it points to. A volume of
 Windows with no Recycle Bin, such as a network share, cannot keep the file,
 and Windows then asks before it deletes the file for good.
 
+It refuses `.`, `..` and the root, as `rm` does. On Linux it uses a
+`.Trash-<uid>` only when it is a real folder of this user.
+
 Tested: unit tests of the info file and the names. CI moves a file to the
 trash on the three hosts. Hardware: macOS with a file, a folder and a link.
 **Not yet tested on a Linux desktop or on Windows hardware.**
@@ -541,7 +565,9 @@ trash on the three hosts. Hardware: macOS with a file, a folder and a link.
 It takes the options of `xxd`: `-c`, `-g`, `-b`, `-u`, `-s`, `-l`, `-p`,
 `-i`, `-n` and `-r`. It writes the same text as `xxd`, and `-r` turns the text
 of a dump or of `-p` back into bytes. With an output file, `-r` changes the
-file at the offsets of the dump and does not cut it short, as `xxd -r` does.
+file at the offsets of the dump and does not cut it short, as `xxd -r` does. A
+line of a dump with an offset and no byte gives a warning. `-c` takes up to
+65,536 bytes.
 
 Tested: unit tests with the output of `xxd` 2025-08-24. CI turns a dump back
 into the same bytes on the three hosts. Hardware: macOS, against `xxd` for 15
@@ -553,7 +579,11 @@ It gives the SHA-256 of each file by default, and `-a` takes `md5`, `sha1`
 and `sha512`. The output is the form of `sha256sum`. `-c` checks a list in the
 form of GNU or of BSD, and finds the algorithm of each line from its length or
 its tag. The names in a list are relative to the folder of the list. Exit code
-2 says that a file did not match. The algorithms are in the code of the tool,
+2 says that a file did not match, also when another file or list could not be
+read. A line that is not a checksum gives a warning. A list can be in UTF-8 or
+in UTF-16, with or without a byte order mark. A name with a backslash or a line
+feed has the escapes of `sha256sum`, and a backslash before the line. On
+Windows only a line feed starts the escapes. The algorithms are in the code of the tool,
 and need no library.
 
 Tested: unit tests with the vectors of RFC 1321 and FIPS 180-4. CI compares
@@ -593,6 +623,9 @@ on the three hosts. Hardware: macOS, against `uptime`.
 
 It makes a symbolic link to `att` for each familiar name on Linux and macOS,
 and a `.cmd` file on Windows. It skips a name that the host has on its PATH,
-unless `--force`.
+unless `--force`. The names go beside the `att` that the person starts. When
+that is a link, as with Homebrew, the names point to the link, so an upgrade
+keeps them. A name of a version that is gone is made again, or removed with
+`--remove`.
 
 Tested: CI makes the names, runs one, and removes them, on the three hosts.

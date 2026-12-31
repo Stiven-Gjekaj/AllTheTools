@@ -23,8 +23,14 @@ a patch release.
   size, and a fake that wraps at a power of two. It can miss a fake that
   wraps at another size, and a fake with a large cache, as f3probe can.
   `att surface --write` finds both, and erases the drive.
+- **`att probe`** keeps its copies in memory. A drive that a person pulls out,
+  or a stop of the computer, loses the data of the sample blocks.
 - **`att flash`** writes an image as it is. It does not extract an archive
   such as `.xz` or `.zip`, and it refuses one.
+- **`att flash`** on Windows does not clear the old partition tables of the
+  drive first. An old backup table can stay at the end of the drive. Windows
+  can also move the backup table of a new image, and write its header again.
+  Then the check can name a different byte on a good drive.
 - **`att du`** on Windows counts the length of each file, and not the space on
   the disk. It counts a file with more than one hard link one time for each
   link.

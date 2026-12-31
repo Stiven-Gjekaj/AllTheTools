@@ -280,6 +280,7 @@ att link
 ```
 
 ```
+The names go into /usr/local/bin.
 badblocks runs att surface.
 f3probe runs att probe.
 lsusb runs att lsusb.
@@ -313,7 +314,7 @@ The exit codes:
 | :-- | :-- |
 | 0 | The tool did its work, and it found no problem. |
 | 1 | The tool failed, and the error stream says why. |
-| 2 | The tool did its work, and it found a problem: `surface` found a bad sector, `probe` found a fake drive, `flash` read back a byte that is not the same, or `hash -c` found a file that does not match. |
+| 2 | The tool did its work, and it found a problem: `surface` found a bad sector, `probe` found a fake drive or a bad block, or could not put the data of a block back, `flash` read back a byte that is not the same, or `hash -c` found a file that does not match. |
 | 124 | `timeout` stopped the command when its time ran out, as GNU `timeout` does. |
 
 ---
