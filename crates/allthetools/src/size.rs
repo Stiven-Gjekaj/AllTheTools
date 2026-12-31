@@ -41,6 +41,15 @@ pub fn binary(bytes: u64) -> String {
     scaled(bytes, 1024, ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"], " ")
 }
 
+/// A size for a table: the number of bytes when `exact`, and [`binary`] when not.
+pub fn cell(bytes: u64, exact: bool) -> String {
+    if exact {
+        bytes.to_string()
+    } else {
+        binary(bytes)
+    }
+}
+
 /// A count with a comma between each group of three digits.
 pub fn grouped(n: u64) -> String {
     let digits = n.to_string();

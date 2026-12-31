@@ -168,13 +168,7 @@ pub fn run(args: Args) -> Result<i32> {
     if args.json {
         println!("{}", serde_json::to_string(&reports)?);
     } else {
-        let size = |n: u64| {
-            if args.bytes {
-                n.to_string()
-            } else {
-                crate::size::binary(n)
-            }
-        };
+        let size = |n: u64| crate::size::cell(n, args.bytes);
         let mut rows = Vec::new();
         for report in &reports {
             let base = report.path.trim_end_matches(['/', '\\']);

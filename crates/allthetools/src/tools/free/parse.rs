@@ -109,13 +109,7 @@ pub fn windows(total: u64, available: u64, cache: u64, swap_total: u64, swap_use
 /// The rows of the table for a person. Each cell is a size, in bytes or in
 /// powers of two.
 pub fn rows(memory: &Memory, bytes: bool) -> Vec<Vec<String>> {
-    let size = |n: u64| {
-        if bytes {
-            n.to_string()
-        } else {
-            crate::size::binary(n)
-        }
-    };
+    let size = |n: u64| crate::size::cell(n, bytes);
     let maybe = |n: Option<u64>| n.map(size).unwrap_or_else(|| "-".to_owned());
     vec![
         vec![

@@ -63,13 +63,7 @@ pub fn shown(volumes: Vec<Volume>, all: bool) -> Vec<Volume> {
 
 /// The rows of the table for a person.
 pub fn rows(volumes: &[Volume], bytes: bool) -> Vec<Vec<String>> {
-    let size = |n: u64| {
-        if bytes {
-            n.to_string()
-        } else {
-            crate::size::binary(n)
-        }
-    };
+    let size = |n: u64| crate::size::cell(n, bytes);
     volumes
         .iter()
         .map(|v| {
