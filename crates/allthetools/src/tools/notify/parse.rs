@@ -12,6 +12,17 @@ pub const APPLESCRIPT: [&str; 3] = [
     "end run",
 ];
 
+/// The arguments of osascript. After `--` it reads no option, so a message
+/// can start with a hyphen.
+pub fn osascript_args<'a>(title: &'a str, message: &'a str) -> Vec<&'a str> {
+    let mut args = Vec::new();
+    for line in APPLESCRIPT {
+        args.extend(["-e", line]);
+    }
+    args.extend(["--", message, title]);
+    args
+}
+
 /// The PowerShell script of Windows. It reads the title and the message from
 /// the environment, and shows a toast as Windows PowerShell, which has an
 /// app ID that Windows knows.
@@ -89,6 +100,12 @@ mod tests {
                 .all(|a| !a.starts_with('-') || a.starts_with("--"))
         );
         assert_eq!(args.last().map(String::as_str), Some("int32 -1"));
+    }
+
+    #[test]
+    fn a_message_that_starts_with_a_hyphen_is_no_option() {
+        let args = osascript_args("Weather", "-5 degrees");
+        assert_eq!(args[args.len() - 3..], ["--", "-5 degrees", "Weather"]);
     }
 
     #[test]
