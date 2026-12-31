@@ -5,6 +5,8 @@
 
 use serde::Serialize;
 
+use crate::disks::parse::unescape;
+
 /// One mounted volume, with sizes in bytes.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct Volume {
@@ -39,28 +41,6 @@ pub fn mount_line(line: &str) -> Option<(String, String, String)> {
     let mount = unescape(fields.next()?);
     let fstype = unescape(fields.next()?);
     Some((source, mount, fstype))
-}
-
-fn unescape(field: &str) -> String {
-    let bytes = field.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\'
-            && i + 3 < bytes.len()
-            && bytes[i + 1..i + 4]
-                .iter()
-                .all(|b| (b'0'..=b'7').contains(b))
-        {
-            let n = (bytes[i + 1] - b'0') * 64 + (bytes[i + 2] - b'0') * 8 + (bytes[i + 3] - b'0');
-            out.push(n);
-            i += 4;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The volumes to show: each one with a size, unless `all` asks for each
@@ -133,8 +113,6 @@ mod tests {
             ))
         );
         assert_eq!(mount_line("short"), None);
-        assert_eq!(unescape("a\\134b"), "a\\b");
-        assert_eq!(unescape("end\\04"), "end\\04");
     }
 
     #[test]

@@ -144,6 +144,34 @@ pub fn linux_bus(link: &str) -> Option<String> {
     Some(bus.to_owned())
 }
 
+/// Undo the escapes of a name in /proc. The kernel writes a space, a tab, a
+/// line feed and a backslash as three octal digits, such as `\040`. One pass
+/// from left to right reads each escape one time, so `\134040` gives the
+/// text `\040` and not a space.
+pub fn unescape(field: &str) -> String {
+    let mut out = Vec::with_capacity(field.len());
+    let mut rest = field.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        let escape = match rest {
+            [b'\\', a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', ..] => {
+                Some((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'))
+            }
+            _ => None,
+        };
+        match escape {
+            Some(byte) => {
+                out.push(byte);
+                rest = &rest[4..];
+            }
+            None => {
+                out.push(first);
+                rest = after;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Read the mount points of /proc/self/mountinfo, by the device number
 /// `major:minor`.
 pub fn linux_mounts(mountinfo: &str) -> HashMap<String, String> {
@@ -151,9 +179,8 @@ pub fn linux_mounts(mountinfo: &str) -> HashMap<String, String> {
     for line in mountinfo.lines() {
         let fields: Vec<&str> = line.split(' ').collect();
         if let (Some(dev), Some(point)) = (fields.get(2), fields.get(4)) {
-            // The kernel writes a space in a path as \040.
-            let point = point.replace("\\040", " ");
-            out.entry((*dev).to_owned()).or_insert(point);
+            out.entry((*dev).to_owned())
+                .or_insert_with(|| unescape(point));
         }
     }
     out
@@ -747,6 +774,23 @@ mod tests {
 
         assert!(disks[0].virtual_disk);
         assert!(disks[0].system);
+    }
+
+    #[test]
+    fn unescape_reads_each_escape_one_time() {
+        assert_eq!(unescape("My\\040Stick"), "My Stick");
+        assert_eq!(unescape("a\\134b\\011c\\012d"), "a\\b\tc\nd");
+        assert_eq!(unescape("a\\134040b"), "a\\040b");
+        assert_eq!(unescape("end\\04"), "end\\04");
+        assert_eq!(unescape("\\777"), "\\777", "777 is more than one byte");
+        assert_eq!(unescape("caf\u{e9}"), "caf\u{e9}");
+    }
+
+    #[test]
+    fn a_mount_point_with_escapes_is_the_true_path() {
+        let mounts =
+            linux_mounts("45 29 8:17 / /media/me/a\\134b\\011c\\012d rw - vfat /dev/sdb1 rw\n");
+        assert_eq!(mounts["8:17"], "/media/me/a\\b\tc\nd");
     }
 
     // Captured with `diskutil list -plist` on a MacBook with Apple silicon,
