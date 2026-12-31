@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Serialize;
 
 use crate::text::filled;
@@ -115,16 +115,9 @@ pub fn linux(dirs: &[SysfsDevice]) -> Vec<Device> {
 /// macOS. Each device holds the devices behind it, so the walk goes into
 /// each one. ioreg prints nothing at all when no device matches.
 pub fn macos(plist: &[u8]) -> Result<Vec<Device>> {
-    if plist.iter().all(u8::is_ascii_whitespace) {
-        return Ok(Vec::new());
-    }
-    let value = plist::Value::from_reader_xml(plist)
-        .context("ioreg gave a property list that is not valid")?;
     let mut devices = Vec::new();
-    if let Some(top) = value.as_array() {
-        for entry in top {
-            mac_walk(entry, &mut devices);
-        }
+    for entry in crate::ioreg::entries(plist)? {
+        mac_walk(&entry, &mut devices);
     }
     sort(&mut devices);
     Ok(devices)

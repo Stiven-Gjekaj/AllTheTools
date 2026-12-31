@@ -15,6 +15,7 @@ pub mod cli;
 mod contract;
 pub mod disks;
 pub mod host;
+pub mod ioreg;
 pub mod pnp;
 pub mod progress;
 pub mod rawdev;

@@ -219,13 +219,8 @@ pub fn linux(supplies: &[SysfsSupply]) -> Vec<Battery> {
 /// On Apple silicon, CurrentCapacity is a percentage and MaxCapacity is 100.
 /// The capacities in mAh are AppleRawMaxCapacity and DesignCapacity.
 pub fn macos(plist: &[u8]) -> Result<Vec<Battery>> {
-    if plist.iter().all(u8::is_ascii_whitespace) {
-        return Ok(Vec::new());
-    }
-    let value = plist::Value::from_reader_xml(plist)
-        .context("ioreg gave a property list that is not valid")?;
     let mut out = Vec::new();
-    for entry in value.as_array().map(Vec::as_slice).unwrap_or(&[]) {
+    for entry in crate::ioreg::entries(plist)? {
         let Some(dict) = entry.as_dictionary() else {
             continue;
         };

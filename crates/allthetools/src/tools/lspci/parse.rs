@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Serialize;
 
 /// One PCI function.
@@ -230,13 +230,8 @@ pub fn linux(dirs: &[SysfsDevice]) -> Vec<Device> {
 /// `pcidebug` as `bus:device:function`, and the name of the device is in
 /// `name`.
 pub fn macos(plist: &[u8]) -> Result<Vec<Device>> {
-    if plist.iter().all(u8::is_ascii_whitespace) {
-        return Ok(Vec::new());
-    }
-    let value = plist::Value::from_reader_xml(plist)
-        .context("ioreg gave a property list that is not valid")?;
     let mut devices = Vec::new();
-    for entry in value.as_array().map(Vec::as_slice).unwrap_or(&[]) {
+    for entry in crate::ioreg::entries(plist)? {
         let Some(dict) = entry.as_dictionary() else {
             continue;
         };
