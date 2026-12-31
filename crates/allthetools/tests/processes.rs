@@ -275,3 +275,14 @@ fn a_path_through_a_file_gives_126() {
     assert_eq!(att(&["timeout", "1", &path]).status.code(), Some(126));
     assert_eq!(att(&["timeout", "1", "/no/such"]).status.code(), Some(127));
 }
+
+#[test]
+fn the_signal_kill_gives_137_on_each_host() {
+    let mut command = Command::new(ATT);
+    command
+        .args(["timeout", "-s", "KILL", "1"])
+        .arg(this_binary())
+        .args(SERVER);
+    let status = server(command).child.wait().expect("att ends");
+    assert_eq!(status.code(), Some(137));
+}

@@ -14,7 +14,7 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
 };
 
-use super::parse::{Ended, Outcome};
+use super::parse::{Ended, Outcome, Signal};
 use super::{Failure, Plan};
 
 /// The time between two checks of the command.
@@ -55,10 +55,10 @@ pub fn run(plan: &Plan, program: &OsString, rest: &[OsString]) -> Result<Outcome
 
     let Some(limit) = plan.limit else {
         let status = child.wait().map_err(|e| Failure::Other(e.into()))?;
-        return Ok(outcome(status, false));
+        return Ok(outcome(status, false, false));
     };
     if let Some(status) = wait_for(&mut child, limit)? {
-        return Ok(outcome(status, false));
+        return Ok(outcome(status, false, false));
     }
     // SAFETY: the job handle is open.
     #[allow(unsafe_code)]
@@ -66,7 +66,7 @@ pub fn run(plan: &Plan, program: &OsString, rest: &[OsString]) -> Result<Outcome
         TerminateJobObject(job.0, STOPPED);
     }
     let status = child.wait().map_err(|e| Failure::Other(e.into()))?;
-    Ok(outcome(status, true))
+    Ok(outcome(status, true, plan.signal == Signal::Kill))
 }
 
 fn wait_for(child: &mut Child, time: Duration) -> Result<Option<ExitStatus>, Failure> {
@@ -82,10 +82,10 @@ fn wait_for(child: &mut Child, time: Duration) -> Result<Option<ExitStatus>, Fai
     }
 }
 
-fn outcome(status: ExitStatus, timed_out: bool) -> Outcome {
+fn outcome(status: ExitStatus, timed_out: bool, killed: bool) -> Outcome {
     Outcome {
         ended: Ended::Code(status.code().unwrap_or(1)),
         timed_out,
-        killed: false,
+        killed,
     }
 }
