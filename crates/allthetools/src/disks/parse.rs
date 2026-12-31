@@ -426,6 +426,17 @@ impl<'a> LinuxTree<'a> {
                 all.retain(|n| self.known(n));
                 all
             }
+            // bcachefs names each of its devices, with a colon between them.
+            // The path of one device can hold a colon too.
+            "bcachefs" => {
+                let device = self.host.device;
+                let mut all: Vec<String> = match device(&mount.source) {
+                    Some(name) => vec![name],
+                    None => mount.source.split(':').filter_map(device).collect(),
+                };
+                all.retain(|n| self.known(n));
+                all
+            }
             // The source of ZFS is a pool. Each member of a pool counts,
             // because nothing here says which pool has which member.
             "zfs" => {
@@ -1175,6 +1186,33 @@ mod tests {
         );
         assert_eq!(system_ids(&disks), ["dm-0", "sda"]);
         assert!(!disks[0].root_unknown);
+    }
+
+    #[test]
+    fn a_bcachefs_mount_is_on_each_device_that_it_names() {
+        let blocks = [
+            drive("sda", "8:0", "8:1"),
+            drive("sdb", "8:16", "8:17"),
+            drive("sdc", "8:32", "8:33"),
+        ];
+        let info = "\
+29 1 0:26 / / rw - bcachefs /dev/sda1:/dev/sdb1 rw
+50 29 0:40 / /media/me/DATA rw - bcachefs /dev/sdc1 rw
+";
+        let one = |path: &str| {
+            let name = path.strip_prefix("/dev/")?;
+            (!name.contains(':')).then(|| name.to_owned())
+        };
+        let disks = linux(
+            &blocks,
+            &LinuxHost {
+                device: &one,
+                ..host(info)
+            },
+        );
+        assert_eq!(system_ids(&disks), ["sda", "sdb"]);
+        assert_eq!(disks[2].mounted()[0].point, "/media/me/DATA");
+        assert!(!disks[2].root_unknown);
     }
 
     #[test]
