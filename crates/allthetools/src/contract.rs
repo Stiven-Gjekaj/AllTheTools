@@ -253,6 +253,7 @@ fn probe() {
         "usable",
         "blocks_written",
         "not_restored",
+        "bad",
     ]);
 }
 

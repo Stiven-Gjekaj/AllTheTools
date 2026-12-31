@@ -71,8 +71,8 @@ pub fn run(args: Args) -> Result<i32> {
     } else {
         print(&outcome);
     }
-    // Exit code 2 says that the test ran and found a fake.
-    Ok(if outcome.fake() { 2 } else { 0 })
+    // Exit code 2 says that the test ran and found a problem.
+    Ok(if outcome.good() { 0 } else { 2 })
 }
 
 fn print(outcome: &algo::Outcome) {
@@ -90,9 +90,20 @@ fn print(outcome: &algo::Outcome) {
             "Result          FAKE. The drive keeps data in the first {} only, and it loses each write past that.",
             crate::size::decimal(outcome.usable)
         );
+    } else if !outcome.bad.is_empty() {
+        println!(
+            "Result          BAD BLOCKS. The drive is not a fake that drops writes or that wraps at a power of two, but it refused some blocks."
+        );
     } else {
         println!(
             "Result          The drive kept each marker. It is not a fake that drops writes or that wraps at a power of two."
+        );
+    }
+    if !outcome.bad.is_empty() {
+        println!(
+            "Bad blocks      {} blocks of 4096 bytes refused a read or a write. The first is at byte {}. `att surface` names each bad sector.",
+            outcome.bad.len(),
+            crate::size::grouped(outcome.bad[0])
         );
     }
     println!(

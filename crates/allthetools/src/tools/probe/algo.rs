@@ -26,6 +26,11 @@
 //!    the real blocks get the last write. It does this also when a step
 //!    before it fails, because the copies are only in memory.
 //!
+//! A block that refuses a read or a write says nothing about the real size,
+//! because an honest drive can have a bad sector. So the test names it, and
+//! goes on. Only when each sample from some place to the end refuses, the
+//! real size is at that place.
+//!
 //! A drive that wraps at a size that is no power of two can put a marker on
 //! a block that is not a sample. That block loses its data. The test can
 //! then miss the fake, or give a size that is too large: the real size is
@@ -36,12 +41,13 @@
 //! The test works on [`Blocks`], so a test of this file gives it fake
 //! drives in memory, and no test opens a real drive.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 
 use serde::Serialize;
 
+use crate::rawdev::blocks::gone;
 use crate::rawdev::{Aligned, Blocks};
 
 /// The size of one block of the test. A sector of 4096 bytes is the largest
@@ -61,11 +67,19 @@ pub struct Outcome {
     /// The blocks that did not read back their copy after the restore. Each
     /// one is past the usable size, or it is a block that a read refused.
     pub not_restored: usize,
+    /// The offset in bytes of each block inside the usable size that refused
+    /// a read or a write. It is a bad block, and not the sign of a fake.
+    pub bad: Vec<u64>,
 }
 
 impl Outcome {
     pub fn fake(&self) -> bool {
         self.usable < self.announced
+    }
+
+    /// True when the test found no problem.
+    pub fn good(&self) -> bool {
+        !self.fake() && self.bad.is_empty()
     }
 }
 
@@ -188,6 +202,25 @@ pub fn wrap_places(block: u64) -> Vec<u64> {
     out
 }
 
+/// What one block did in the test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// It kept its marker.
+    Good,
+    /// It took its marker, and it reads back other data.
+    Lost,
+    /// It refused a read or a write.
+    Refused,
+}
+
+/// Where the good part of the drive ends.
+struct Edge {
+    blocks: u64,
+    /// True when a block lost its marker. The blocks past the edge then have
+    /// no data of their own.
+    fake: bool,
+}
+
 struct Run<'a> {
     drive: &'a mut dyn Blocks,
     nonce: u64,
@@ -195,6 +228,8 @@ struct Run<'a> {
     /// The copy of each block that the test wrote, from before its first
     /// write.
     copies: BTreeMap<u64, Vec<u8>>,
+    /// The blocks that refused a read or a write.
+    refused: BTreeSet<u64>,
     /// True after the first write. Before it, the drive needs no restore.
     wrote: bool,
     buffer: Aligned,
@@ -215,52 +250,99 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// Note a block that refused, or give the error when the drive is gone.
+    fn refuse(&mut self, block: u64, error: io::Error) -> io::Result<()> {
+        if gone(&error) {
+            return Err(error);
+        }
+        self.refused.insert(block);
+        Ok(())
+    }
+
     /// Keep a copy of the block, the first time only. A block that a read
     /// refuses has no copy, and the test does not write it.
-    fn keep(&mut self, block: u64) -> bool {
+    fn keep(&mut self, block: u64) -> io::Result<bool> {
         if self.copies.contains_key(&block) {
-            return true;
+            return Ok(true);
         }
-        if self
-            .drive
-            .read_at(Self::offset(block), &mut self.buffer)
-            .is_err()
-        {
-            return false;
+        if let Err(e) = self.drive.read_at(Self::offset(block), &mut self.buffer) {
+            self.refuse(block, e)?;
+            return Ok(false);
         }
         self.copies.insert(block, self.buffer.to_vec());
-        true
+        Ok(true)
     }
 
     fn write_marker(&mut self, block: u64) -> io::Result<()> {
         marker(self.nonce, block, &mut self.buffer);
         self.wrote = true;
-        self.drive.write_at(Self::offset(block), &self.buffer)
+        if let Err(e) = self.drive.write_at(Self::offset(block), &self.buffer) {
+            self.refuse(block, e)?;
+        }
+        Ok(())
     }
 
-    fn holds_marker(&mut self, block: u64) -> bool {
+    /// Read back a block that the test wrote.
+    fn state(&mut self, block: u64) -> io::Result<State> {
+        if self.refused.contains(&block) {
+            return Ok(State::Refused);
+        }
         let mut expected = vec![0u8; BLOCK as usize];
         marker(self.nonce, block, &mut expected);
-        self.drive
-            .read_at(Self::offset(block), &mut self.buffer)
-            .is_ok()
-            && self.buffer[..] == expected[..]
+        if let Err(e) = self.drive.read_at(Self::offset(block), &mut self.buffer) {
+            self.refuse(block, e)?;
+            return Ok(State::Refused);
+        }
+        Ok(if self.buffer[..] == expected[..] {
+            State::Good
+        } else {
+            State::Lost
+        })
     }
 
-    /// True when the block keeps its own data, with each place that it can
-    /// wrap to written after it.
-    fn good(&mut self, block: u64) -> io::Result<bool> {
+    /// The state of the block, with each place that it can wrap to written
+    /// after it. A place that a read refuses has no copy, so it gets no
+    /// marker.
+    fn test(&mut self, block: u64) -> io::Result<State> {
         self.go_on()?;
-        let places = wrap_places(block);
-        if !self.keep(block) || !places.iter().all(|p| self.keep(*p)) {
-            return Ok(false);
+        if !self.keep(block)? {
+            return Ok(State::Refused);
+        }
+        let mut places = Vec::new();
+        for place in wrap_places(block) {
+            if self.keep(place)? {
+                places.push(place);
+            }
         }
         self.write_marker(block)?;
-        for place in &places {
-            self.write_marker(*place)?;
+        for place in places {
+            self.write_marker(place)?;
         }
         self.drive.sync()?;
-        Ok(self.holds_marker(block))
+        self.state(block)
+    }
+
+    /// The first lost block in the range from `low` to `high`, where `high`
+    /// is past the edge. Each step halves the range.
+    fn edge(&mut self, mut low: u64, mut high: u64) -> io::Result<u64> {
+        while low < high {
+            let middle = low + (high - low) / 2;
+            // A block that refuses says nothing, so the blocks after it
+            // answer for it. When they refuse too, the edge is before them.
+            let mut answer = (middle, self.test(middle)?);
+            for step in [1, 2, 4, 8, 16] {
+                if answer.1 != State::Refused || middle + step >= high {
+                    break;
+                }
+                answer = (middle + step, self.test(middle + step)?);
+            }
+            if answer.1 == State::Good {
+                low = answer.0 + 1;
+            } else {
+                high = middle;
+            }
+        }
+        Ok(low)
     }
 
     /// Write one copy back. When the drive refuses the block, write it sector
@@ -356,6 +438,7 @@ pub fn probe(
         nonce,
         stop,
         copies: BTreeMap::new(),
+        refused: BTreeSet::new(),
         wrote: false,
         buffer: Aligned::new(BLOCK as usize),
     };
@@ -366,13 +449,23 @@ pub fn probe(
     if run.wrote {
         progress("write back the data");
     }
-    let restored = run.restore(*found.as_ref().unwrap_or(&blocks));
+    // A block past the edge of a fake drive has no data of its own.
+    let limit = match &found {
+        Ok(edge) if edge.fake => edge.blocks,
+        _ => blocks,
+    };
+    let restored = run.restore(limit);
     match (found, restored.flush) {
-        (Ok(usable_blocks), Ok(())) => Ok(Outcome {
+        (Ok(edge), Ok(())) => Ok(Outcome {
             announced,
-            usable: usable_blocks * BLOCK,
+            usable: edge.blocks * BLOCK,
             blocks_written: restored.blocks,
             not_restored: restored.lost.len(),
+            bad: run
+                .refused
+                .range(..edge.blocks)
+                .map(|b| b * BLOCK)
+                .collect(),
         }),
         (found, flush) => {
             let (cause, flush) = match (found, flush) {
@@ -395,66 +488,89 @@ pub fn probe(
 
 /// Find the first block that does not keep its data, or the count of the
 /// blocks when each one does. The caller writes the copies back.
-fn search(run: &mut Run<'_>, blocks: u64, progress: &mut dyn FnMut(&str)) -> io::Result<u64> {
+fn search(run: &mut Run<'_>, blocks: u64, progress: &mut dyn FnMut(&str)) -> io::Result<Edge> {
     progress("read the samples");
     let samples = samples(blocks);
-    let mut usable: Vec<u64> = Vec::new();
+    let mut readable: Vec<u64> = Vec::new();
     for block in &samples {
         run.go_on()?;
-        if run.keep(*block) {
-            usable.push(*block);
+        if run.keep(*block)? {
+            readable.push(*block);
         }
     }
 
     progress("write a marker to each sample");
-    for block in usable.iter().rev() {
+    for block in readable.iter().rev() {
         run.go_on()?;
         run.write_marker(*block)?;
     }
     run.drive.sync()?;
 
     progress("read each marker back");
-    let mut first_bad = None;
+    let mut last_good = None;
+    let mut first_lost = None;
     for block in &samples {
         run.go_on()?;
-        let good = usable.contains(block) && run.holds_marker(*block);
-        if !good {
-            first_bad = Some(*block);
-            break;
+        match run.state(*block)? {
+            State::Good => last_good = Some(*block),
+            State::Refused => {}
+            State::Lost => {
+                first_lost = Some(*block);
+                break;
+            }
         }
     }
 
     // The last block is not on the step. It gets the test of one block,
     // which writes each place that it can wrap to after it.
     let last = blocks - 1;
-    if first_bad.is_none() && !samples.contains(&last) && !run.good(last)? {
-        first_bad = Some(last);
-    }
-
-    match first_bad {
-        None => Ok(blocks),
-        Some(bad) => {
-            progress("search for the edge");
-            let mut low = samples
-                .iter()
-                .copied()
-                .filter(|b| *b < bad)
-                .max()
-                .map_or(0, |b| b + 1);
-            let mut high = bad;
-            // The first bad block is in [low, high]. Each step halves the
-            // range.
-            while low < high {
-                let middle = low + (high - low) / 2;
-                if run.good(middle)? {
-                    low = middle + 1;
-                } else {
-                    high = middle;
-                }
-            }
-            Ok(low)
+    if first_lost.is_none() && !samples.contains(&last) {
+        match run.test(last)? {
+            State::Good => last_good = Some(last),
+            State::Refused => {}
+            State::Lost => first_lost = Some(last),
         }
     }
+
+    let Some(good) = last_good else {
+        if let Some(high) = first_lost {
+            // Not one sample before the lost one is good.
+            progress("search for the edge");
+            let blocks = run.edge(0, high)?;
+            return Ok(Edge { blocks, fake: true });
+        }
+        return Err(io::Error::other(
+            "the drive refused a read or a write of each sample",
+        ));
+    };
+    // Each sample after the last good one refused, or the first of them lost
+    // its marker.
+    let high = match first_lost {
+        Some(lost) => lost,
+        None => match samples.iter().copied().find(|b| *b > good) {
+            Some(refused) => refused,
+            None if good < last => last,
+            None => blocks,
+        },
+    };
+    let fake = first_lost.is_some();
+    let mut edge = blocks;
+    if high < blocks {
+        progress("search for the edge");
+        edge = run.edge(good + 1, high)?;
+    }
+    if !fake && edge == last {
+        // Only the last block refused, and one bad block is no fake.
+        edge = blocks;
+    }
+    // A drive that a person pulls out refuses each block, and it is no fake.
+    // It then also refuses the block that was good before.
+    if edge < blocks && !run.refused.is_empty() {
+        run.drive
+            .read_at(Run::offset(good), &mut run.buffer)
+            .map_err(|e| io::Error::new(e.kind(), format!("the drive no longer answers: {e}")))?;
+    }
+    Ok(Edge { blocks: edge, fake })
 }
 
 #[cfg(test)]
@@ -725,11 +841,12 @@ mod tests {
 
     #[test]
     fn the_error_names_each_block_that_did_not_get_its_data_back() {
-        // Marker 200 fails, and block 8 MiB minus 4096, which got the first
-        // marker, takes no more writes.
+        // The first flush fails, and one block that has its marker takes no
+        // more writes.
         let mut drive = Faulty::new(8 * MIB);
+        drive.no_flush = true;
         drive.on_write = Box::new(|n, at| {
-            if n == 200 || (n > 200 && at.end > 8 * MIB - 32 * 1024) {
+            if n >= 256 && at.end > 8 * MIB - 32 * 1024 {
                 Act::Refuse
             } else {
                 Act::Obey
@@ -741,7 +858,7 @@ mod tests {
             .to_string();
         let lost = changed(&before, &drive);
         assert_eq!(lost, [8 * MIB - 32 * 1024]);
-        assert!(error.contains("the write failed"), "{error}");
+        assert!(error.contains("the flush failed"), "{error}");
         assert!(error.contains("1 block"), "{error}");
         assert!(error.contains(&lost[0].to_string()), "{error}");
     }
@@ -789,5 +906,92 @@ mod tests {
         let failure = probe(&mut drive, 1, &|| true, &mut |_| {}).unwrap_err();
         assert_eq!(drive.writes, 0);
         assert!(failure.to_string().contains("wrote nothing"), "{failure}");
+    }
+
+    #[test]
+    fn an_honest_drive_with_a_bad_sector_is_not_a_fake() {
+        // Block 1024 is a sample and a power of two, 1027 is no sample, and
+        // the last one is the last block of the drive.
+        for bad in [4 * MIB, 4 * MIB + 3 * BLOCK, 0, 8 * MIB + 4 * BLOCK] {
+            let mut drive = Memory::honest(8 * MIB + 5 * BLOCK);
+            drive.bad.push(bad / 512);
+            let before = drive.data.clone();
+            let outcome = run(&mut drive);
+            assert!(!outcome.fake(), "bad sector at {bad}: {outcome:?}");
+            assert!(outcome.bad.iter().all(|b| *b == bad / BLOCK * BLOCK));
+            assert!(drive.data == before);
+        }
+    }
+
+    #[test]
+    fn a_drive_that_refuses_one_marker_is_not_a_fake() {
+        let mut drive = Faulty::new(8 * MIB);
+        drive.on_write = Box::new(|_, at| {
+            if at.contains(&(4 * MIB)) {
+                Act::Refuse
+            } else {
+                Act::Obey
+            }
+        });
+        let outcome = probe(&mut drive, 1, &|| false, &mut |_| {}).unwrap();
+        assert!(!outcome.fake(), "{outcome:?}");
+        assert_eq!(outcome.bad, [4 * MIB]);
+        assert!(!outcome.good());
+    }
+
+    #[test]
+    fn a_fake_with_a_bad_sector_shows_its_real_size() {
+        for bad in [MIB, 3 * MIB + 4 * BLOCK, 3 * MIB + 7 * BLOCK] {
+            let real = 3 * MIB + 9 * BLOCK;
+            let mut drive = Memory::fake(real, 8 * MIB, false);
+            drive.bad.push(bad / 512);
+            assert_eq!(run(&mut drive).usable, real, "bad sector at {bad}");
+        }
+    }
+
+    #[test]
+    fn a_drive_that_refuses_each_read_past_its_real_size_is_a_fake() {
+        let real = 3 * MIB + 9 * BLOCK;
+        let mut drive = Faulty::new(8 * MIB);
+        drive.on_read = Box::new(move |_, at| {
+            if at.end > real {
+                Act::Refuse
+            } else {
+                Act::Obey
+            }
+        });
+        let outcome = probe(&mut drive, 1, &|| false, &mut |_| {}).unwrap();
+        assert_eq!(outcome.usable, real);
+    }
+
+    #[test]
+    fn a_drive_that_goes_away_is_an_error_and_not_a_fake() {
+        // It goes away in the read of the samples, in the markers, and in
+        // the read of the markers.
+        for after in [100, 300, 600] {
+            let mut drive = Faulty::new(8 * MIB);
+            let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+            let gone = move || {
+                calls.set(calls.get() + 1);
+                if calls.get() > after {
+                    Act::Refuse
+                } else {
+                    Act::Obey
+                }
+            };
+            let read = gone.clone();
+            drive.on_write = Box::new(move |_, _| gone());
+            drive.on_read = Box::new(move |_, _| read());
+            let result = probe(&mut drive, 1, &|| false, &mut |_| {});
+            assert!(result.is_err(), "after {after} calls: {result:?}");
+        }
+    }
+
+    #[test]
+    fn a_drive_that_refuses_each_write_is_an_error_and_not_a_fake() {
+        let mut drive = Faulty::new(8 * MIB);
+        drive.on_write = Box::new(|_, _| Act::Refuse);
+        let failure = probe(&mut drive, 1, &|| false, &mut |_| {}).unwrap_err();
+        assert!(failure.lost.is_empty(), "{failure}");
     }
 }
