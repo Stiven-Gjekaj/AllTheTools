@@ -12,6 +12,8 @@
 #   to the devices that back those files. On Linux they use sudo.
 # The steps for clip, notify, trash, flushdns and say change the session of a
 # person, so they run only in CI, where the variable CI has a value.
+# The steps that give the system drive to probe, surface --write and flash run
+# only in CI too. Each tool must refuse the drive.
 #
 # A unit test never reaches the host file of a tool. This script does, so it
 # proves that each host file compiles, links, finds the host API and returns.
@@ -268,11 +270,22 @@ step lsblk --drives
 PY=python3
 command -v python3 >/dev/null 2>&1 || PY=python
 system="$("$ATT" lsblk --json | "$PY" -c 'import json, sys; print(next(d["id"] for d in json.load(sys.stdin) if d["system"]))')"
-if out="$("$ATT" eject "$system" 2>&1)"; then
-    echo "att eject took the system drive $system: $out" >&2
-    exit 1
-fi
-echo "$out" | grep -q "running system"
+# Run a tool on the system drive, and stop the script when the tool does not
+# refuse it as the system drive. The input is empty, so a tool that asks its
+# question gets no answer and writes nothing.
+refuses_system() {
+    local out
+    if out="$("$ATT" "$@" < /dev/null 2>&1)"; then
+        echo "att $* took the system drive $system: $out" >&2
+        exit 1
+    fi
+    echo "$out"
+    if ! echo "$out" | grep -q "running system"; then
+        echo "att $* stopped, but not because $system is the system drive" >&2
+        exit 1
+    fi
+}
+refuses_system eject "$system"
 if [ "$(uname -s)" = Darwin ]; then
     image_dir="$(mktemp -d)"
     hdiutil create -quiet -size 64m -fs MS-DOS -volname ATTSMOKE "$image_dir/smoke.dmg"
@@ -283,6 +296,18 @@ if [ "$(uname -s)" = Darwin ]; then
         exit 1
     fi
     rm -rf "$image_dir"
+fi
+
+# probe, surface --write and flash refuse the system drive, also with --force.
+# This runs only in CI, so no run on the computer of a person names their
+# system drive to a tool that writes.
+if [ -n "${CI:-}" ]; then
+    small_dir="$(mktemp -d)"
+    head -c 4096 /dev/zero > "$small_dir/small.img"
+    refuses_system probe --force "$system"
+    refuses_system surface --write --force "$system"
+    refuses_system flash --force "$small_dir/small.img" "$system"
+    rm -rf "$small_dir"
 fi
 
 # mount attaches an image that this script makes with the tools of the
