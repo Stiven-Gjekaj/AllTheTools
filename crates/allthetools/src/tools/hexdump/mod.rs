@@ -114,6 +114,15 @@ pub fn run(args: Args) -> Result<i32> {
     }
 }
 
+/// Say why nothing comes out when the start is past the end of the input.
+fn warn_past(start: u64, size: u64) {
+    if start > size {
+        eprintln!(
+            "att hexdump: WARNING: the input has {size} bytes, so nothing is at offset {start}"
+        );
+    }
+}
+
 fn forward(args: &Args) -> Result<()> {
     let start = args.seek.as_deref().map(number).transpose()?.unwrap_or(0);
     let limit = args.len.as_deref().map(number).transpose()?;
@@ -121,11 +130,17 @@ fn forward(args: &Args) -> Result<()> {
         let mut stdin = io::stdin().lock();
         // The input stream cannot seek, so the bytes before the start are
         // read and dropped.
-        io::copy(&mut Read::take(&mut stdin, start), &mut io::sink())?;
+        let skipped = io::copy(&mut Read::take(&mut stdin, start), &mut io::sink())?;
+        warn_past(start, skipped);
         Box::new(stdin)
     } else {
         let path = args.input.as_deref().unwrap_or_default();
         let mut file = File::open(path).with_context(|| format!("could not open {path}"))?;
+        // A device says that it has zero bytes, so its size says nothing.
+        let meta = file.metadata()?;
+        if meta.is_file() {
+            warn_past(start, meta.len());
+        }
         file.seek(SeekFrom::Start(start))?;
         Box::new(BufReader::new(file))
     };
