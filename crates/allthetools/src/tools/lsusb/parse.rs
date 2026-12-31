@@ -82,7 +82,6 @@ pub fn sort(devices: &mut [Device]) {
     });
 }
 
-/// A text that a device reports, or `None` when it reports nothing useful.
 /// The files of one directory under /sys/bus/usb/devices on Linux, by name.
 pub type SysfsDevice = BTreeMap<String, String>;
 
