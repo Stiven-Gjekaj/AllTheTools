@@ -101,16 +101,3 @@ pub fn run(args: Args) -> Result<i32> {
     drop(guard);
     Ok(code)
 }
-
-/// True when the process exists. A process of another user gives EPERM,
-/// and it exists too.
-#[cfg(unix)]
-fn unix_alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    // SAFETY: signal 0 checks the process and sends nothing.
-    #[allow(unsafe_code)]
-    let result = unsafe { libc::kill(pid, 0) };
-    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}

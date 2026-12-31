@@ -95,6 +95,16 @@ pub fn feed(program: &str, args: &[&str], input: &[u8], hint: Option<&str>) -> R
     Ok(())
 }
 
+/// True when the process exists. A process of another user gives EPERM, and
+/// it exists too.
+#[cfg(unix)]
+pub fn alive(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 checks the process and sends nothing.
+    #[allow(unsafe_code)]
+    let result = unsafe { libc::kill(pid, 0) };
+    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 /// Run a PowerShell script on Windows, and give its output as text.
 ///
 /// The script sets the output encoding to UTF-8 first, so a name in any

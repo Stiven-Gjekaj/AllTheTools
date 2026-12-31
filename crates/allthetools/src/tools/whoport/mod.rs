@@ -5,10 +5,14 @@
 //! no name. This tool gives the same table on each host.
 
 use std::io::{BufRead, IsTerminal, Write};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 
 pub mod parse;
+
+#[cfg(unix)]
+mod unix;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -56,14 +60,23 @@ pub struct Args {
     pub json: bool,
 }
 
+/// The time that a process gets to end after the stop.
+const GRACE: Duration = Duration::from_secs(3);
+
+/// The sockets that the options of the person name.
+fn read(args: &Args) -> Result<Vec<Socket>> {
+    let mut sockets = host::sockets()?;
+    sockets.retain(|s| {
+        (args.all || s.listens())
+            && (args.ports.is_empty() || args.ports.contains(&s.port))
+            && (!args.tcp || s.proto == Proto::Tcp)
+            && (!args.udp || s.proto == Proto::Udp)
+    });
+    Ok(sockets)
+}
+
 pub fn run(args: Args) -> Result<i32> {
-    let mut sockets: Vec<Socket> = host::sockets()?
-        .into_iter()
-        .filter(|s| args.all || s.listens())
-        .filter(|s| args.ports.is_empty() || args.ports.contains(&s.port))
-        .filter(|s| !args.tcp || s.proto == Proto::Tcp)
-        .filter(|s| !args.udp || s.proto == Proto::Udp)
-        .collect();
+    let mut sockets = read(&args)?;
     sockets.sort_by(|a, b| {
         (a.port, a.proto as u8, &a.address).cmp(&(b.port, b.proto as u8, &b.address))
     });
@@ -92,7 +105,7 @@ pub fn run(args: Args) -> Result<i32> {
     }
 
     if args.kill {
-        return kill(&sockets, args.yes);
+        return kill(&sockets, &args);
     }
     Ok(if !args.ports.is_empty() && sockets.is_empty() {
         1
@@ -141,7 +154,7 @@ fn print(sockets: &[Socket], all: bool) {
 }
 
 /// Stop each process of the sockets one time, after the person says yes.
-fn kill(sockets: &[Socket], yes: bool) -> Result<i32> {
+fn kill(sockets: &[Socket], args: &Args) -> Result<i32> {
     let mut targets: Vec<(u32, String, String)> = Vec::new();
     for socket in sockets {
         if let Some(pid) = socket.pid
@@ -154,13 +167,13 @@ fn kill(sockets: &[Socket], yes: bool) -> Result<i32> {
     if targets.is_empty() {
         bail!("no process to stop that this user can see");
     }
-    if !yes && !std::io::stdin().is_terminal() {
+    if !args.yes && !std::io::stdin().is_terminal() {
         bail!("the input is not a terminal, so att cannot ask. Add --yes to stop the processes");
     }
 
     let mut failed = false;
     for (pid, name, local) in targets {
-        if !yes {
+        if !args.yes {
             eprint!("Stop process {pid} ({name}), which uses {local}? Type yes to stop it: ");
             std::io::stderr().flush()?;
             let mut answer = String::new();
@@ -170,8 +183,17 @@ fn kill(sockets: &[Socket], yes: bool) -> Result<i32> {
                 continue;
             }
         }
-        match host::stop(pid) {
-            Ok(()) => println!("Stopped process {pid} ({name})."),
+        match stop(pid, args) {
+            Ok(After::Ended) => println!("Stopped process {pid} ({name})."),
+            Ok(After::PortFree) => {
+                println!("Process {pid} ({name}) listens no more, and it did not end yet.");
+            }
+            Ok(After::Listens) => {
+                eprintln!(
+                    "att whoport: process {pid} ({name}) did not stop. It got the request and still runs."
+                );
+                failed = true;
+            }
             Err(e) => {
                 eprintln!("att whoport: could not stop process {pid} ({name}): {e}");
                 failed = true;
@@ -181,17 +203,26 @@ fn kill(sockets: &[Socket], yes: bool) -> Result<i32> {
     Ok(if failed { 1 } else { 0 })
 }
 
-/// Send SIGTERM, which lets the process close its files first.
-#[cfg(unix)]
-fn unix_stop(pid: u32) -> std::io::Result<()> {
-    let pid = libc::pid_t::try_from(pid)
-        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-    // SAFETY: kill has no precondition.
-    #[allow(unsafe_code)]
-    let result = unsafe { libc::kill(pid, libc::SIGTERM) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
+/// What a process does after att asked it to stop.
+enum After {
+    Ended,
+    /// The process is still there, and it holds none of the ports.
+    PortFree,
+    Listens,
+}
+
+/// Stop one process, and look at what it does then. A process can refuse the
+/// request, or need more time than it gets here.
+fn stop(pid: u32, args: &Args) -> Result<After> {
+    let process = host::Process::open(pid)?;
+    process.stop()?;
+    if process.wait(GRACE) {
+        return Ok(After::Ended);
     }
+    let holds = read(args)?.iter().any(|s| s.pid == Some(pid));
+    Ok(if holds {
+        After::Listens
+    } else {
+        After::PortFree
+    })
 }

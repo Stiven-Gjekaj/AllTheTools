@@ -3,9 +3,12 @@
 //! snapshot of the processes for their names.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use anyhow::{Result, bail};
-use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, NO_ERROR};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, INVALID_HANDLE_VALUE, NO_ERROR, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
     MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
@@ -14,7 +17,9 @@ use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+};
 
 use super::parse::{self, Proto, Socket};
 
@@ -185,17 +190,49 @@ fn names() -> HashMap<u32, String> {
     map
 }
 
-pub fn stop(pid: u32) -> std::io::Result<()> {
-    // SAFETY: the handle is checked and closed one time.
-    #[allow(unsafe_code)]
-    unsafe {
-        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+/// A process that `att whoport` stops. The open handle keeps the number of
+/// the process, so Windows gives that number to no other process.
+pub struct Process(HANDLE);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from OpenProcess and closes one time.
+        #[allow(unsafe_code)]
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
+impl Process {
+    pub fn open(pid: u32) -> std::io::Result<Self> {
+        // SAFETY: OpenProcess has no precondition. The result is checked.
+        #[allow(unsafe_code)]
+        let handle = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
         if handle.is_null() {
             return Err(std::io::Error::last_os_error());
         }
-        let ok = TerminateProcess(handle, 1) != 0;
-        let error = std::io::Error::last_os_error();
-        CloseHandle(handle);
-        if ok { Ok(()) } else { Err(error) }
+        Ok(Process(handle))
+    }
+
+    pub fn stop(&self) -> std::io::Result<()> {
+        // SAFETY: the handle is open.
+        #[allow(unsafe_code)]
+        let ok = unsafe { TerminateProcess(self.0, 1) } != 0;
+        if ok {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    /// Wait until the process ends. False means that it is still there when
+    /// the time runs out.
+    pub fn wait(&self, time: Duration) -> bool {
+        let time = u32::try_from(time.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: the handle is open.
+        #[allow(unsafe_code)]
+        let state = unsafe { WaitForSingleObject(self.0, time) };
+        state == WAIT_OBJECT_0
     }
 }

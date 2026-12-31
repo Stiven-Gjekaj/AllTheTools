@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use anyhow::Result;
 
 use super::parse::{self, Proto, Socket};
+pub use super::unix::Process;
 
 pub fn sockets() -> Result<Vec<Socket>> {
     let owners = owners();
@@ -59,8 +60,4 @@ fn owners() -> HashMap<u64, (u32, String)> {
         }
     }
     map
-}
-
-pub fn stop(pid: u32) -> std::io::Result<()> {
-    super::unix_stop(pid)
 }

@@ -1,0 +1,107 @@
+//! The tools that start, find or stop a process, run as a person runs them.
+//!
+//! Each test starts its own processes, and stops only those.
+
+use std::io::{BufRead, BufReader};
+use std::net::TcpListener;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::Duration;
+
+const ATT: &str = env!("CARGO_BIN_EXE_att");
+
+fn att(args: &[&str]) -> Output {
+    Command::new(ATT)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .expect("att starts")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// A process that this test started. It ends with the test.
+struct Server {
+    child: Child,
+    port: u16,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Start this test binary again as a server, and read the port that it
+/// writes.
+fn server(mut command: Command) -> Server {
+    let mut child = command
+        .env("ATT_TEST_SERVER", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the server starts");
+    let out = child.stdout.take().expect("the output of the server");
+    let port = BufReader::new(out)
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|line| line.split("port=").nth(1)?.trim().parse().ok())
+        .expect("the server writes its port");
+    Server { child, port }
+}
+
+/// The arguments that run only `the_server` of this test binary.
+const SERVER: [&str; 4] = ["--exact", "the_server", "--ignored", "--nocapture"];
+
+fn this_binary() -> std::path::PathBuf {
+    std::env::current_exe().expect("the test binary")
+}
+
+/// Not a test. The tests start it as a process of their own.
+#[test]
+#[ignore = "the other tests start this as a server"]
+fn the_server() {
+    if std::env::var_os("ATT_TEST_SERVER").is_none() {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    println!("port={}", listener.local_addr().expect("an address").port());
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+#[test]
+fn whoport_stops_a_server() {
+    let mut command = Command::new(this_binary());
+    command.args(SERVER);
+    let mut server = server(command);
+    let port = server.port.to_string();
+    // The parent must read the end of the process, as a shell does.
+    let pid = server.child.id();
+    let run = std::thread::spawn(move || att(&["whoport", &port, "--kill", "--yes"]));
+    server.child.wait().expect("the server ends");
+    let out = run.join().expect("att ends");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains(&format!("Stopped process {pid} ")),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn whoport_says_when_a_server_did_not_stop() {
+    // The shell ignores SIGTERM, and the server keeps that after the exec.
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "trap '' TERM; exec \"$0\" \"$@\""])
+        .arg(this_binary())
+        .args(SERVER);
+    let mut server = server(command);
+    let out = att(&["whoport", &server.port.to_string(), "--kill", "--yes"]);
+    assert!(server.child.try_wait().expect("a state").is_none());
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+    assert!(!text(&out.stdout).contains("Stopped"));
+    assert!(text(&out.stderr).contains("did not stop"));
+}
