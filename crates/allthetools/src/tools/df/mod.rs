@@ -55,7 +55,8 @@ fn holder<'a>(path: &Path, volumes: &'a [Volume]) -> Option<&'a Volume> {
 
 /// The volume that holds `path`: the one on the same device. A device can
 /// be mounted at more than one place, and the shortest mount point is the
-/// main one.
+/// main one. A folder of btrfs or of an overlay can have a device number that
+/// no mount has, and then the path decides.
 #[cfg(target_os = "linux")]
 fn holder<'a>(path: &Path, volumes: &'a [Volume]) -> Option<&'a Volume> {
     use std::os::unix::fs::MetadataExt;
@@ -64,12 +65,15 @@ fn holder<'a>(path: &Path, volumes: &'a [Volume]) -> Option<&'a Volume> {
         .iter()
         .filter(|v| std::fs::metadata(&v.mount).is_ok_and(|m| m.dev() == dev))
         .min_by_key(|v| v.mount.len())
+        .or_else(|| parse::by_path(&std::fs::canonicalize(path).ok()?, volumes))
 }
 
 /// The volume that holds `path`: the one with the longest mount point that
-/// starts the full path, such as `C:\` for `C:\Users`.
+/// starts the full path, such as `C:\` for `C:\Users`. A path that does not
+/// exist has none, as on the other hosts.
 #[cfg(windows)]
 fn holder<'a>(path: &Path, volumes: &'a [Volume]) -> Option<&'a Volume> {
+    std::fs::metadata(path).ok()?;
     let full = std::path::absolute(path).ok()?;
     let full = full.to_string_lossy().to_ascii_lowercase();
     volumes
