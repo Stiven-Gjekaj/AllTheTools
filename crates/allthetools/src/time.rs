@@ -26,7 +26,10 @@ pub fn duration(text: &str) -> Result<Duration> {
     if !value.is_finite() || value < 0.0 {
         bail!("`{text}` is not a time. Give a number that is zero or more");
     }
-    Ok(Duration::from_secs_f64(value * scale))
+    match Duration::try_from_secs_f64(value * scale) {
+        Ok(time) => Ok(time),
+        Err(_) => bail!("`{text}` is too long a time"),
+    }
 }
 
 #[cfg(test)]
@@ -54,7 +57,17 @@ mod tests {
 
     #[test]
     fn a_bad_time_is_refused() {
-        for bad in ["", "s", "abc", "-1", "1x", "inf", "NaN"] {
+        for bad in [
+            "",
+            "s",
+            "abc",
+            "-1",
+            "1x",
+            "inf",
+            "NaN",
+            "1e30",
+            "99999999999999999999d",
+        ] {
             assert!(duration(bad).is_err(), "{bad} was accepted");
         }
     }
