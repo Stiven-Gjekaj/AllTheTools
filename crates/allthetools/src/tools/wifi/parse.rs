@@ -99,11 +99,7 @@ pub fn windows_security(code: i32, cipher_none: bool) -> &'static str {
 
 /// A hardware address of six bytes, as aa:bb:cc:dd:ee:ff.
 pub fn mac(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<Vec<_>>()
-        .join(":")
+    crate::text::hex(bytes, ":")
 }
 
 /// Split one line of `nmcli -t`. A colon separates the fields, and a field

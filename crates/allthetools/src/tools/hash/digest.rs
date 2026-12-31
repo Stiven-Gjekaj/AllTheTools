@@ -91,7 +91,7 @@ impl Hasher {
             Hasher::Sha256(h) => h.finish(),
             Hasher::Sha512(h) => h.finish(),
         };
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+        crate::text::hex(&bytes, "")
     }
 }
 

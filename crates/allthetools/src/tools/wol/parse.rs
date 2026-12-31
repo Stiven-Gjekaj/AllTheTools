@@ -71,10 +71,7 @@ pub fn packet(mac: [u8; 6], password: Option<[u8; 6]>) -> Vec<u8> {
 
 /// The address for a person: six bytes, small letters, colons.
 pub fn show(mac: [u8; 6]) -> String {
-    mac.iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<Vec<_>>()
-        .join(":")
+    crate::text::hex(&mac, ":")
 }
 
 #[cfg(test)]

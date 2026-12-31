@@ -178,7 +178,7 @@ pub fn decode(bytes: &[u8], source: Option<String>) -> Result<Display> {
         max_pixel_clock_mhz: None,
         extensions: Vec::new(),
         checksum_ok: bytes[..128].iter().fold(0u8, |a, b| a.wrapping_add(*b)) == 0,
-        edid: bytes.iter().map(|b| format!("{b:02x}")).collect(),
+        edid: crate::text::hex(bytes, ""),
     };
     for (i, d) in bytes[54..126].chunks(18).enumerate() {
         if d[0] != 0 || d[1] != 0 {

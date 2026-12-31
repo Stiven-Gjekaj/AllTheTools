@@ -30,6 +30,13 @@ pub fn clean_lines(text: &str) -> String {
         .collect()
 }
 
+/// The bytes as pairs of hex digits in small letters, with `between` between
+/// the pairs.
+pub fn hex(bytes: &[u8], between: &str) -> String {
+    let pairs: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    pairs.join(between)
+}
+
 /// The characters that take no column: the marks that go onto the letter
 /// before them, and the joiners. macOS writes `é` in a file name as `e` and a
 /// mark.

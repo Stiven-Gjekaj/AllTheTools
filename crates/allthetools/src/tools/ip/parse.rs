@@ -56,13 +56,7 @@ pub fn mac(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() || bytes.iter().all(|b| *b == 0) {
         return None;
     }
-    Some(
-        bytes
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<Vec<_>>()
-            .join(":"),
-    )
+    Some(crate::text::hex(bytes, ":"))
 }
 
 /// The parts of one interface, as the host gives them one at a time.
