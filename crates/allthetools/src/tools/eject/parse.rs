@@ -57,6 +57,19 @@ pub fn plan(disk: &Disk) -> Result<Plan> {
     })
 }
 
+/// The device that Windows gets the request for. The device that holds the
+/// drive, such as a USB stick, turns off as one piece, so it comes first.
+/// When it also holds another drive, such as the second slot of a card
+/// reader, only the drive itself goes.
+///
+/// `others` gives the devices above each other drive of the computer.
+pub fn device_to_eject(drive: u32, parent: Option<u32>, others: &[Vec<u32>]) -> u32 {
+    match parent {
+        Some(parent) if !others.iter().any(|above| above.contains(&parent)) => parent,
+        _ => drive,
+    }
+}
+
 /// Check, in a new list, that the drive is the same one and that nothing uses
 /// it any more. The host file calls this after it unmounts the volumes, and
 /// before it removes the drive.
@@ -174,6 +187,19 @@ mod tests {
         disk.held = vec!["dm-3".to_owned()];
         let error = plan(&disk).unwrap_err().to_string();
         assert!(error.contains("in use by dm-3"), "{error}");
+    }
+
+    #[test]
+    fn a_device_that_holds_another_drive_stays() {
+        assert_eq!(device_to_eject(7, Some(3), &[]), 3);
+        assert_eq!(device_to_eject(7, Some(3), &[vec![4, 1], vec![5, 1]]), 3);
+        assert_eq!(device_to_eject(7, Some(3), &[vec![4, 1], vec![3, 1]]), 7);
+        assert_eq!(
+            device_to_eject(7, Some(3), &[vec![9, 3, 1]]),
+            7,
+            "the other drive can be further down"
+        );
+        assert_eq!(device_to_eject(7, None, &[]), 7);
     }
 
     #[test]

@@ -28,7 +28,7 @@ use windows_sys::Win32::System::Ioctl::{
     IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER,
 };
 
-use super::parse::Plan;
+use super::parse::{self, Plan};
 
 struct Handle(HANDLE);
 
@@ -109,19 +109,15 @@ pub fn eject(plan: &Plan) -> Result<()> {
     }
 
     let number: u32 = plan.disk.id.parse()?;
-    let instance = disk_instance(number)?;
-    let mut parent = 0u32;
+    let (instance, others) = disk_instances(number)?;
+    let others: Vec<Vec<u32>> = others.into_iter().map(above).collect();
+    let target = parse::device_to_eject(instance, parent(instance), &others);
     let mut veto: PNP_VETO_TYPE = 0;
     let mut name = [0u16; 260];
     // SAFETY: each output points to memory of this function, of the size
     // that the call receives.
     #[allow(unsafe_code)]
     unsafe {
-        let target = if CM_Get_Parent(&mut parent, instance, 0) == CR_SUCCESS {
-            parent
-        } else {
-            instance
-        };
         let result =
             CM_Request_Device_EjectW(target, &mut veto, name.as_mut_ptr(), name.len() as u32, 0);
         if result != CR_SUCCESS || veto != 0 {
@@ -136,9 +132,23 @@ pub fn eject(plan: &Plan) -> Result<()> {
     Ok(())
 }
 
-/// The device instance of PhysicalDrive<number>, from the disk interfaces of
-/// SetupAPI.
-fn disk_instance(number: u32) -> Result<u32> {
+/// The device that holds a device.
+fn parent(instance: u32) -> Option<u32> {
+    let mut parent = 0u32;
+    // SAFETY: the output points to a number of this function.
+    #[allow(unsafe_code)]
+    let result = unsafe { CM_Get_Parent(&mut parent, instance, 0) };
+    (result == CR_SUCCESS).then_some(parent)
+}
+
+/// Each device above a device, up to the root of the tree.
+fn above(instance: u32) -> Vec<u32> {
+    std::iter::successors(parent(instance), |i| parent(*i)).collect()
+}
+
+/// The device instance of PhysicalDrive<number>, and those of the other
+/// drives, from the disk interfaces of SetupAPI.
+fn disk_instances(number: u32) -> Result<(u32, Vec<u32>)> {
     // SAFETY: the device information set is destroyed one time. Each
     // structure has its size set before the call that fills it, and the
     // detail buffer has the size that the first call asks for.
@@ -154,6 +164,7 @@ fn disk_instance(number: u32) -> Result<u32> {
             bail!("Windows gave no list of disks");
         }
         let mut found = None;
+        let mut others = Vec::new();
         let mut index = 0;
         loop {
             let mut interface: SP_DEVICE_INTERFACE_DATA = std::mem::zeroed();
@@ -205,7 +216,9 @@ fn disk_instance(number: u32) -> Result<u32> {
                 length += 1;
             }
             let path = String::from_utf16_lossy(std::slice::from_raw_parts(path_start, length));
+            // A drive that does not open is another drive for this choice.
             let Some(device) = open(&path, 0) else {
+                others.push(info.DevInst);
                 continue;
             };
             let mut device_number: STORAGE_DEVICE_NUMBER = std::mem::zeroed();
@@ -217,12 +230,13 @@ fn disk_instance(number: u32) -> Result<u32> {
             ) && device_number.DeviceNumber == number
             {
                 found = Some(info.DevInst);
-                break;
+            } else {
+                others.push(info.DevInst);
             }
         }
         SetupDiDestroyDeviceInfoList(set);
         match found {
-            Some(instance) => Ok(instance),
+            Some(instance) => Ok((instance, others)),
             None => bail!("Windows has no device for PhysicalDrive{number}"),
         }
     }
