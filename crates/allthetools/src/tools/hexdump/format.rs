@@ -234,42 +234,61 @@ pub fn unplain(input: &mut dyn BufRead, out: &mut dyn Write) -> io::Result<()> {
     out.write_all(&bytes)
 }
 
-/// The offset and the bytes of one line of a dump. The hex digits end at
-/// two spaces in a row, where the text starts, so a text that holds hex
-/// letters does not become bytes.
+/// The offset and the bytes of one line of a dump. As in `xxd -r`, a byte is
+/// two hex digits side by side. One other character between two bytes is
+/// skipped, and two in a row are where the text starts, so a text that holds
+/// hex letters does not become bytes.
 pub fn dump_line(line: &str) -> Option<(u64, Vec<u8>)> {
     let (offset, rest) = line.split_once(':')?;
     let offset = u64::from_str_radix(offset.trim(), 16).ok()?;
     let rest = rest.strip_prefix(' ').unwrap_or(rest);
-    let hex = rest.split("  ").next().unwrap_or("");
     let mut bytes = Vec::new();
     let mut high: Option<u8> = None;
-    for c in hex.bytes() {
-        if c == b' ' {
-            continue;
+    let mut other = false;
+    for c in rest.bytes() {
+        match (nibble(c), high.take()) {
+            (Some(n), Some(h)) => bytes.push(h << 4 | n),
+            (Some(n), None) => high = Some(n),
+            (None, _) if other => break,
+            (None, _) => {
+                other = true;
+                continue;
+            }
         }
-        let n = nibble(c)?;
-        match high.take() {
-            Some(h) => bytes.push(h << 4 | n),
-            None => high = Some(n),
-        }
+        other = false;
     }
     Some((offset, bytes))
+}
+
+/// The lines of a dump with an offset and no byte.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Empty {
+    pub count: u64,
+    /// The number of the first one. The first line of the dump is 1.
+    pub first: u64,
 }
 
 /// Turn a dump back into bytes, as `xxd -r` does. Each line goes to its
 /// offset. A gap between two lines becomes zeros on a stream, and stays a
 /// hole in a file that can seek.
-pub fn undump<W: Write + Seek>(input: &mut dyn BufRead, out: &mut W) -> io::Result<()> {
-    for line in input.lines() {
+pub fn undump<W: Write + Seek>(input: &mut dyn BufRead, out: &mut W) -> io::Result<Empty> {
+    let mut empty = Empty::default();
+    for (number, line) in (1..).zip(input.lines()) {
         let line = line?;
         let Some((offset, bytes)) = dump_line(&line) else {
             continue;
         };
+        if bytes.is_empty() {
+            if empty.count == 0 {
+                empty.first = number;
+            }
+            empty.count += 1;
+            continue;
+        }
         out.seek(SeekFrom::Start(offset))?;
         out.write_all(&bytes)?;
     }
-    Ok(())
+    Ok(empty)
 }
 
 /// A stream that cannot seek, such as the output stream, as one that can
@@ -518,5 +537,31 @@ mod tests {
         let mut out = Vec::new();
         unplain(&mut &b"4142 43\n44\n"[..], &mut out).unwrap();
         assert_eq!(out, b"ABCD");
+    }
+
+    #[test]
+    fn a_line_that_a_person_changed_keeps_its_bytes() {
+        // The bytes are what xxd -r gives for the same line.
+        for (line, expected) in [
+            ("00000000: 4865 6c6c 6f Hello", &b"Hello"[..]),
+            ("00000000: 4865 6x6c 6f  Hello", b"Helo"),
+            ("00000000: 4865 6cx6c 6f  Hello", b"Hello"),
+            ("00000000: 48\t65 6c  Hel", b"Hel"),
+            ("00000000: 0x48 0x65", b"He"),
+            ("00000000: 48-65", b"He"),
+            ("00000000: 4865 6  Hel", b"He"),
+            ("00000000: Hello", b""),
+        ] {
+            assert_eq!(dump_line(line), Some((0, expected.to_vec())), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_line_with_an_offset_and_no_byte_is_counted() {
+        let mut back = Forward::new(Vec::new());
+        let text = b"text\n00000000: 41  A\n00000001: Hello\n\n00000001:\n00000001: 42  B\n";
+        let empty = undump(&mut &text[..], &mut back).unwrap();
+        assert_eq!(back.inner, b"AB");
+        assert_eq!(empty, Empty { count: 2, first: 3 });
     }
 }

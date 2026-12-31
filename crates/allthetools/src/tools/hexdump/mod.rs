@@ -156,6 +156,15 @@ fn forward(args: &Args) -> Result<()> {
     Ok(())
 }
 
+fn warn_empty(empty: &format::Empty) {
+    if empty.count > 0 {
+        eprintln!(
+            "att hexdump: WARNING: {} lines have an offset and no byte. The first is line {}",
+            empty.count, empty.first
+        );
+    }
+}
+
 fn revert(args: &Args) -> Result<()> {
     let mut input: Box<dyn io::BufRead> = if from_stdin(args.input.as_deref()) {
         Box::new(io::stdin().lock())
@@ -180,7 +189,7 @@ fn revert(args: &Args) -> Result<()> {
             if args.plain {
                 format::unplain(&mut input, &mut out)?;
             } else {
-                format::undump(&mut input, &mut out)?;
+                warn_empty(&format::undump(&mut input, &mut out)?);
             }
             out.flush()?;
         }
@@ -189,7 +198,7 @@ fn revert(args: &Args) -> Result<()> {
             if args.plain {
                 format::unplain(&mut input, &mut out)?;
             } else {
-                format::undump(&mut input, &mut out)?;
+                warn_empty(&format::undump(&mut input, &mut out)?);
             }
             out.flush()?;
         }
