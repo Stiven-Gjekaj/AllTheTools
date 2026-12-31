@@ -8,7 +8,25 @@ use std::io::{ErrorKind, Read, Seek, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
+
+/// The error of a program that did not start.
+fn not_started(program: &str, error: std::io::Error, hint: Option<&str>) -> anyhow::Error {
+    match hint {
+        Some(hint) if error.kind() == ErrorKind::NotFound => {
+            anyhow!("this host has no `{program}`. {hint}")
+        }
+        None if error.kind() == ErrorKind::NotFound => anyhow!("this host has no `{program}`"),
+        _ => anyhow::Error::from(error).context(format!("could not start `{program}`")),
+    }
+}
+
+/// The first line with text that a program wrote on the error stream.
+fn reason(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    first.trim().to_owned()
+}
 
 /// Run a program, and give what it wrote on the output stream.
 ///
@@ -16,22 +34,17 @@ use anyhow::{Context, Result, bail};
 /// when there is one. A program that fails gives an error with the first
 /// line that it wrote on the error stream.
 pub fn output(program: &str, args: &[&str], hint: Option<&str>) -> Result<Vec<u8>> {
-    let result = Command::new(program)
+    let out = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
-        .output();
-    let out = match result {
-        Ok(out) => out,
-        Err(e) if e.kind() == ErrorKind::NotFound => match hint {
-            Some(hint) => bail!("this host has no `{program}`. {hint}"),
-            None => bail!("this host has no `{program}`"),
-        },
-        Err(e) => return Err(e).with_context(|| format!("could not start `{program}`")),
-    };
+        .output()
+        .map_err(|e| not_started(program, e, hint))?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let first = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-        bail!("`{program}` failed ({}): {}", out.status, first.trim());
+        bail!(
+            "`{program}` failed ({}): {}",
+            out.status,
+            reason(&out.stderr)
+        );
     }
     Ok(out.stdout)
 }
@@ -89,20 +102,13 @@ fn error_file() -> std::io::Result<File> {
 /// the end of a pipe would not come.
 pub fn feed(program: &str, args: &[&str], input: &[u8], hint: Option<&str>) -> Result<()> {
     let mut errors = error_file().context("could not make a temporary file")?;
-    let child = Command::new(program)
+    let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(errors.try_clone()?)
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
-        Err(e) if e.kind() == ErrorKind::NotFound => match hint {
-            Some(hint) => bail!("this host has no `{program}`. {hint}"),
-            None => bail!("this host has no `{program}`"),
-        },
-        Err(e) => return Err(e).with_context(|| format!("could not start `{program}`")),
-    };
+        .spawn()
+        .map_err(|e| not_started(program, e, hint))?;
     // The input closes at the end of this statement, so the program sees its
     // end. A program that fails can stop before it reads all of the input,
     // and then its own message is the reason.
@@ -112,9 +118,7 @@ pub fn feed(program: &str, args: &[&str], input: &[u8], hint: Option<&str>) -> R
         let mut stderr = Vec::new();
         errors.rewind()?;
         errors.read_to_end(&mut stderr)?;
-        let stderr = String::from_utf8_lossy(&stderr);
-        let first = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-        bail!("`{program}` failed ({status}): {}", first.trim());
+        bail!("`{program}` failed ({status}): {}", reason(&stderr));
     }
     written
         .transpose()
