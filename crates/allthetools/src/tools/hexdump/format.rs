@@ -37,19 +37,12 @@ impl Default for Options {
     }
 }
 
-/// Read up to `buffer.len()` bytes. A short count means the end of the
-/// input, and not a pause of a pipe.
-fn fill(input: &mut dyn Read, buffer: &mut [u8]) -> io::Result<usize> {
-    let mut done = 0;
-    while done < buffer.len() {
-        match input.read(&mut buffer[done..]) {
-            Ok(0) => break,
-            Ok(n) => done += n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(done)
+/// Read the bytes of one line into the buffer. A short count means the end
+/// of the input, and not a pause of a pipe. The buffer grows with the bytes
+/// that come, so a line can be longer than the memory when the input is not.
+fn fill(input: &mut dyn Read, buffer: &mut Vec<u8>, cols: usize) -> io::Result<usize> {
+    buffer.clear();
+    input.take(cols as u64).read_to_end(buffer)
 }
 
 /// The input, cut to the limit.
@@ -83,10 +76,10 @@ pub fn dump(input: &mut dyn Read, out: &mut dyn Write, options: &Options) -> io:
     // line.
     let width = cols * digits + (cols - 1) / group;
     let mut input = limited(input, options.limit);
-    let mut buffer = vec![0u8; cols];
+    let mut buffer = Vec::new();
     let mut offset = options.start;
     loop {
-        let n = fill(&mut input, &mut buffer)?;
+        let n = fill(&mut input, &mut buffer, cols)?;
         if n == 0 {
             break;
         }
@@ -121,9 +114,10 @@ pub fn dump(input: &mut dyn Read, out: &mut dyn Write, options: &Options) -> io:
 /// The hex digits only, `cols` bytes on a line, as `xxd -p` writes them.
 pub fn plain(input: &mut dyn Read, out: &mut dyn Write, options: &Options) -> io::Result<()> {
     let mut input = limited(input, options.limit);
-    let mut buffer = vec![0u8; options.cols.max(1)];
+    let cols = options.cols.max(1);
+    let mut buffer = Vec::new();
     loop {
-        let n = fill(&mut input, &mut buffer)?;
+        let n = fill(&mut input, &mut buffer, cols)?;
         if n == 0 {
             break;
         }
@@ -132,7 +126,7 @@ pub fn plain(input: &mut dyn Read, out: &mut dyn Write, options: &Options) -> io
             .map(|b| byte_text(*b, false, options.upper))
             .collect();
         writeln!(out, "{line}")?;
-        if n < buffer.len() {
+        if n < cols {
             break;
         }
     }
@@ -167,13 +161,13 @@ pub fn include(
         writeln!(out, "unsigned char {name}[] = {{")?;
     }
     let mut input = limited(input, options.limit);
-    let mut buffer = vec![0u8; cols];
+    let mut buffer = Vec::new();
     let mut total: u64 = 0;
     // Each line ends with a comma, except the last one, so a line is held
     // until the next read shows that more bytes come.
     let mut pending: Option<String> = None;
     loop {
-        let n = fill(&mut input, &mut buffer)?;
+        let n = fill(&mut input, &mut buffer, cols)?;
         if n == 0 {
             break;
         }
