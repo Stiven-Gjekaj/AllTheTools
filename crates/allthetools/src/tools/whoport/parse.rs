@@ -180,6 +180,23 @@ pub fn linux(proto: Proto, text: &str) -> Vec<(Socket, u64)> {
         .collect()
 }
 
+/// The socket one time for each process that holds it. A server that starts
+/// workers shares one socket with them, and a service manager can hold the
+/// socket of its service.
+pub fn with_owners(socket: Socket, owners: &[(u32, String)]) -> Vec<Socket> {
+    if owners.is_empty() {
+        return vec![socket];
+    }
+    owners
+        .iter()
+        .map(|(pid, name)| Socket {
+            pid: Some(*pid),
+            process: Some(name.clone()),
+            ..socket.clone()
+        })
+        .collect()
+}
+
 /// The number of the socket in a link of /proc/<pid>/fd, as `socket:[1234]`.
 pub fn linux_socket_inode(link: &str) -> Option<u64> {
     link.strip_prefix("socket:[")?
@@ -376,6 +393,17 @@ mod tests {
         let mut other = socket(20, "LISTEN");
         other.process = Some("other".to_owned());
         assert!(!still_listens(target, &[other]));
+    }
+
+    #[test]
+    fn each_process_that_holds_a_socket_has_a_line() {
+        let (free, _) = linux(Proto::Tcp, TCP).remove(0);
+        assert_eq!(with_owners(free.clone(), &[]).len(), 1);
+        let owners = [(1, "systemd".to_owned()), (20, "server".to_owned())];
+        let lines = with_owners(free, &owners);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1].process.as_deref(), Some("server"));
+        assert_eq!(targets(&lines)[0].pid, 20);
     }
 
     #[test]
