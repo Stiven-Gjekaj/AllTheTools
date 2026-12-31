@@ -203,6 +203,7 @@ fn lscpu() {
         "threads",
         "kinds",
         "max_mhz",
+        "base_mhz",
         "caches",
         "flags",
     ]);

@@ -38,6 +38,9 @@ pub struct Cpu {
     pub threads: u32,
     pub kinds: Vec<Kind>,
     pub max_mhz: Option<u32>,
+    /// The speed that the maker names for the processor, which it can pass
+    /// for a short time. Windows gives this speed, and not the highest one.
+    pub base_mhz: Option<u32>,
     pub caches: Vec<Cache>,
     pub flags: Vec<String>,
 }
@@ -104,6 +107,9 @@ impl Cpu {
         push("Threads", self.threads.to_string());
         if let Some(mhz) = self.max_mhz {
             push("Max speed", format!("{:.2} GHz", f64::from(mhz) / 1000.0));
+        }
+        if let Some(mhz) = self.base_mhz {
+            push("Base speed", format!("{:.2} GHz", f64::from(mhz) / 1000.0));
         }
         let mut levels: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for cache in &self.caches {
@@ -233,6 +239,7 @@ pub fn linux(arch: &str, cpuinfo: &str, cpus: &[LinuxCpu]) -> Cpu {
             .filter_map(|c| c.max_khz)
             .max()
             .map(|k| (k / 1000) as u32),
+        base_mhz: None,
         caches: group(caches),
         flags,
     }
@@ -314,6 +321,7 @@ pub fn macos(arch: &str, input: MacInput) -> Cpu {
         threads: input.logical,
         kinds,
         max_mhz: input.max_hz.map(|hz| (hz / 1_000_000) as u32),
+        base_mhz: None,
         caches: group(caches.into_iter().filter(|c| c.2 > 0)),
         flags: input.features,
     }
@@ -413,7 +421,8 @@ pub fn windows(
         cores,
         threads,
         kinds,
-        max_mhz: mhz,
+        max_mhz: None,
+        base_mhz: mhz,
         caches: group(caches),
         flags: Vec::new(),
     }
@@ -615,6 +624,11 @@ flags\t\t: fpu vme sse sse2 avx2
                     cores: 2
                 }
             ]
+        );
+        assert_eq!((cpu.max_mhz, cpu.base_mhz), (None, Some(2400)));
+        assert!(
+            cpu.lines()
+                .contains(&("Base speed".to_owned(), "2.40 GHz".to_owned()))
         );
         assert_eq!(cpu.caches.len(), 2);
         assert_eq!(cpu.caches[1].size, 24 << 20);
