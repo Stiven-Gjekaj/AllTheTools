@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
 
-use super::{Disk, Mounted, Partition, text};
+use super::{Disk, Mounted, Partition};
+use crate::text::filled;
 
 fn plist_value(bytes: &[u8]) -> Result<plist::Value> {
     plist::Value::from_reader_xml(bytes).context("diskutil gave a property list that is not valid")
@@ -35,7 +36,7 @@ pub fn mac_list(bytes: &[u8]) -> Result<Vec<MacWhole>> {
             continue;
         };
         let string =
-            |d: &plist::Dictionary, key: &str| text(d.get(key).and_then(plist::Value::as_string));
+            |d: &plist::Dictionary, key: &str| filled(d.get(key).and_then(plist::Value::as_string));
         let Some(id) = string(dict, "DeviceIdentifier") else {
             continue;
         };
@@ -129,7 +130,7 @@ pub fn mac_info(bytes: &[u8]) -> Result<MacInfo> {
     let dict = value
         .as_dictionary()
         .context("diskutil gave no information")?;
-    let string = |key: &str| text(dict.get(key).and_then(plist::Value::as_string));
+    let string = |key: &str| filled(dict.get(key).and_then(plist::Value::as_string));
     let flag = |key: &str| dict.get(key).and_then(plist::Value::as_boolean) == Some(true);
     let stores = dict
         .get("APFSPhysicalStores")

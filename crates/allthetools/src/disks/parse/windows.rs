@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use super::{Disk, Partition, text};
+use super::{Disk, Partition};
+use crate::text::filled;
 
 /// The JSON of the PowerShell script of the Windows host.
 #[derive(Debug, Default, Deserialize)]
@@ -123,8 +124,8 @@ pub fn windows(json: &str) -> Result<Vec<Disk>> {
                             disk.number, p.partition_number
                         ),
                         size: p.size.unwrap_or(0),
-                        filesystem: volume.and_then(|v| text(v.file_system.as_deref())),
-                        label: volume.and_then(|v| text(v.file_system_label.as_deref())),
+                        filesystem: volume.and_then(|v| filled(v.file_system.as_deref())),
+                        label: volume.and_then(|v| filled(v.file_system_label.as_deref())),
                         mount: letter.map(|l| format!("{l}:\\")),
                     }
                 })
@@ -136,8 +137,8 @@ pub fn windows(json: &str) -> Result<Vec<Disk>> {
                 path: format!("\\\\.\\PhysicalDrive{}", disk.number),
                 raw_path: format!("\\\\.\\PhysicalDrive{}", disk.number),
                 size: disk.size.unwrap_or(0),
-                model: text(disk.friendly_name.as_deref()),
-                serial: text(disk.serial_number.as_deref()),
+                model: filled(disk.friendly_name.as_deref()),
+                serial: filled(disk.serial_number.as_deref()),
                 removable,
                 system: disk.is_boot == Some(true) || disk.is_system == Some(true),
                 read_only: disk.is_read_only == Some(true),

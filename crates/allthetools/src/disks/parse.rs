@@ -100,11 +100,6 @@ pub struct Partition {
     pub mount: Option<String>,
 }
 
-fn text(value: Option<&str>) -> Option<String> {
-    let value = value?.trim();
-    (!value.is_empty()).then(|| value.to_owned())
-}
-
 /// Find the drive that a person names. Each form that a tool of the host
 /// shows is accepted: `sdb` and `/dev/sdb`, `disk4`, `/dev/disk4` and
 /// `/dev/rdisk4`, `2`, `PhysicalDrive2` and `\\.\PhysicalDrive2`. A name of a

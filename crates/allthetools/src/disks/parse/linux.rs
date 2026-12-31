@@ -3,7 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{Disk, Mounted, Partition, natural_cmp, text};
+use super::{Disk, Mounted, Partition, natural_cmp};
+use crate::text::filled;
 
 /// What the Linux host file reads for one block device in /sys/block.
 #[derive(Debug, Clone, Default)]
@@ -126,11 +127,11 @@ pub fn linux_udev(data: &str) -> (Option<String>, Option<String>) {
     let mut encoded = None;
     for line in data.lines() {
         if let Some(value) = line.strip_prefix("E:ID_FS_TYPE=") {
-            kind = text(Some(value));
+            kind = filled(Some(value));
         } else if let Some(value) = line.strip_prefix("E:ID_FS_LABEL=") {
-            label = text(Some(value));
+            label = filled(Some(value));
         } else if let Some(value) = line.strip_prefix("E:ID_FS_LABEL_ENC=") {
-            encoded = text(Some(&unescape_hex(value)));
+            encoded = filled(Some(&unescape_hex(value)));
         }
     }
     // The plain label has `_` for a space and for other characters.
@@ -399,7 +400,7 @@ pub fn linux(blocks: &[SysBlock], host: &LinuxHost<'_>) -> Vec<Disk> {
         if size == 0 || block.name.starts_with("ram") || block.name.starts_with("zram") {
             continue;
         }
-        let model = match (text(get("device/vendor")), text(get("device/model"))) {
+        let model = match (filled(get("device/vendor")), filled(get("device/model"))) {
             (Some(vendor), Some(model)) if !model.starts_with(&vendor) => {
                 Some(format!("{vendor} {model}"))
             }
@@ -461,7 +462,7 @@ pub fn linux(blocks: &[SysBlock], host: &LinuxHost<'_>) -> Vec<Disk> {
             raw_path: linux_path(&block.name),
             size,
             model,
-            serial: text(get("device/serial")),
+            serial: filled(get("device/serial")),
             removable: get("removable") == Some("1") || bus.as_deref() == Some("USB"),
             system,
             read_only: get("ro") == Some("1"),
@@ -478,7 +479,7 @@ pub fn linux(blocks: &[SysBlock], host: &LinuxHost<'_>) -> Vec<Disk> {
                 .filter(|(under, _)| own(under))
                 .map(|(_, by)| by.clone())
                 .collect(),
-            sequence: text(get("diskseq")),
+            sequence: filled(get("diskseq")),
             ..Disk::default()
         });
     }

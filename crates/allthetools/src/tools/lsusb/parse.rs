@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 use serde::Serialize;
 
+use crate::text::filled;
+
 /// One USB device.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Device {
@@ -81,15 +83,6 @@ pub fn sort(devices: &mut [Device]) {
 }
 
 /// A text that a device reports, or `None` when it reports nothing useful.
-fn text(value: Option<&str>) -> Option<String> {
-    let value = value?.trim();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value.to_owned())
-    }
-}
-
 /// The files of one directory under /sys/bus/usb/devices on Linux, by name.
 pub type SysfsDevice = BTreeMap<String, String>;
 
@@ -106,9 +99,9 @@ pub fn linux(dirs: &[SysfsDevice]) -> Vec<Device> {
                 address: get("devnum").and_then(|v| v.parse().ok()),
                 vendor_id: hex("idVendor")?,
                 product_id: hex("idProduct")?,
-                vendor: text(get("manufacturer")),
-                product: text(get("product")),
-                serial: text(get("serial")),
+                vendor: filled(get("manufacturer")),
+                product: filled(get("product")),
+                serial: filled(get("serial")),
                 speed_mbps: get("speed").and_then(|v| v.parse().ok()),
                 class: get("bDeviceClass").and_then(|v| u8::from_str_radix(v, 16).ok()),
             })
@@ -142,7 +135,7 @@ fn mac_walk(entry: &plist::Value, out: &mut Vec<Device>) {
         return;
     };
     let int = |key: &str| dict.get(key).and_then(plist::Value::as_unsigned_integer);
-    let string = |key: &str| text(dict.get(key).and_then(plist::Value::as_string));
+    let string = |key: &str| filled(dict.get(key).and_then(plist::Value::as_string));
     if let (Some(vendor_id), Some(product_id)) = (int("idVendor"), int("idProduct")) {
         let location = int("locationID");
         out.push(Device {
@@ -196,10 +189,10 @@ pub fn windows(rows: &[crate::pnp::Row]) -> Vec<Device> {
                 address: None,
                 vendor_id: field("VID_")?,
                 product_id: field("PID_")?,
-                vendor: text(row.manufacturer.as_deref()).filter(|m| !m.starts_with('(')),
-                product: text(row.name.as_deref()),
+                vendor: filled(row.manufacturer.as_deref()).filter(|m| !m.starts_with('(')),
+                product: filled(row.name.as_deref()),
                 serial: (!instance.contains('&'))
-                    .then(|| text(Some(instance)))
+                    .then(|| filled(Some(instance)))
                     .flatten(),
                 speed_mbps: None,
                 class: None,

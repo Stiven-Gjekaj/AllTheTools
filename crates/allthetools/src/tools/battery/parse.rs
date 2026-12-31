@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::text::filled;
+
 /// The unit of a capacity. Hosts report energy or charge, and a health
 /// figure compares two values of the same unit only.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -145,11 +147,6 @@ impl Battery {
     }
 }
 
-fn text(value: Option<&str>) -> Option<String> {
-    let value = value?.trim();
-    (!value.is_empty()).then(|| value.to_owned())
-}
-
 /// The files of one directory under /sys/class/power_supply on Linux, by
 /// name.
 pub type SysfsSupply = BTreeMap<String, String>;
@@ -190,9 +187,9 @@ pub fn linux(supplies: &[SysfsSupply]) -> Vec<Battery> {
                 _ => State::Unknown,
             };
             Battery {
-                name: text(get("model_name")),
-                maker: text(get("manufacturer")),
-                serial: text(get("serial_number")),
+                name: filled(get("model_name")),
+                maker: filled(get("manufacturer")),
+                serial: filled(get("serial_number")),
                 state,
                 percent: number("capacity").map(|p| p as f64).or(match (now, full) {
                     (Some(now), Some(full)) if full > 0 => {
@@ -248,7 +245,7 @@ pub fn macos(plist: &[u8]) -> Result<Vec<Battery>> {
             })
         };
         let flag = |key: &str| dict.get(key).and_then(plist::Value::as_boolean) == Some(true);
-        let string = |key: &str| text(dict.get(key).and_then(plist::Value::as_string));
+        let string = |key: &str| filled(dict.get(key).and_then(plist::Value::as_string));
 
         let state = if flag("FullyCharged") {
             State::Full
@@ -440,10 +437,10 @@ pub fn windows(json: &str) -> Result<Vec<Battery>> {
             .filter(|m| *m < 71_582_788);
         out.push(Battery {
             name: fixed
-                .and_then(|f| text(f.device_name.as_deref()))
-                .or_else(|| win32.and_then(|w| text(w.name.as_deref()))),
-            maker: fixed.and_then(|f| text(f.manufacture_name.as_deref())),
-            serial: fixed.and_then(|f| text(f.serial_number.as_deref())),
+                .and_then(|f| filled(f.device_name.as_deref()))
+                .or_else(|| win32.and_then(|w| filled(w.name.as_deref()))),
+            maker: fixed.and_then(|f| filled(f.manufacture_name.as_deref())),
+            serial: fixed.and_then(|f| filled(f.serial_number.as_deref())),
             state,
             percent,
             unit: Unit::MilliwattHours,

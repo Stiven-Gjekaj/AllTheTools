@@ -30,6 +30,12 @@ pub fn clean_lines(text: &str) -> String {
         .collect()
 }
 
+/// The value with no space at its ends. An empty value gives None.
+pub fn filled(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
 /// The bytes as pairs of hex digits in small letters, with `between` between
 /// the pairs.
 pub fn hex(bytes: &[u8], between: &str) -> String {
