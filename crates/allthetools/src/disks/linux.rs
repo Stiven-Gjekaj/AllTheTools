@@ -2,13 +2,13 @@
 //! udev in /run/udev/data, /proc/self/mountinfo, /proc/swaps, and
 //! /sys/fs/btrfs. A standard user reads each one.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
 use super::parse::linux::{self, LinuxHost, SysBlock, SysPartition};
 use super::parse::{Disk, natural_cmp};
+use crate::sysfs;
 
 const FILES: [&str; 9] = [
     "size",
@@ -21,17 +21,6 @@ const FILES: [&str; 9] = [
     "loop/backing_file",
     "diskseq",
 ];
-
-fn read_files(dir: &Path, names: &[&str]) -> BTreeMap<String, String> {
-    names
-        .iter()
-        .filter_map(|name| {
-            std::fs::read_to_string(dir.join(name))
-                .ok()
-                .map(|v| ((*name).to_owned(), v))
-        })
-        .collect()
-}
 
 /// The names in a directory. A directory that does not exist has none.
 fn names_in(dir: &Path) -> Vec<String> {
@@ -63,7 +52,7 @@ pub fn list() -> Result<Vec<Disk>> {
                 if part.path().join("partition").is_file() {
                     partitions.push(SysPartition {
                         name: part.file_name().to_string_lossy().into_owned(),
-                        files: read_files(&part.path(), &["size", "dev"]),
+                        files: sysfs::files(&part.path(), &["size", "dev"]),
                     });
                 }
             }
@@ -72,7 +61,7 @@ pub fn list() -> Result<Vec<Disk>> {
         blocks.push(SysBlock {
             name,
             link,
-            files: read_files(&dir, &FILES),
+            files: sysfs::files(&dir, &FILES),
             partitions,
         });
     }

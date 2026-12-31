@@ -1,11 +1,10 @@
 //! The host file of `att battery` on Linux: the directories of
 //! /sys/class/power_supply.
 
-use std::path::Path;
-
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use super::parse::SysfsSupply;
+use crate::sysfs;
 
 const FILES: [&str; 18] = [
     "type",
@@ -29,21 +28,6 @@ const FILES: [&str; 18] = [
 ];
 
 pub fn read() -> Result<Vec<SysfsSupply>> {
-    let root = Path::new("/sys/class/power_supply");
-    let mut out = Vec::new();
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
-        Err(e) => return Err(e).context("could not read /sys/class/power_supply"),
-    };
-    for entry in entries.flatten() {
-        let mut supply = SysfsSupply::new();
-        for name in FILES {
-            if let Ok(value) = std::fs::read_to_string(entry.path().join(name)) {
-                supply.insert(name.to_owned(), value);
-            }
-        }
-        out.push(supply);
-    }
-    Ok(out)
+    let devices = sysfs::devices("/sys/class/power_supply", &FILES)?;
+    Ok(devices.into_iter().map(|(_, files)| files).collect())
 }

@@ -24,6 +24,8 @@ mod robust;
 pub mod size;
 #[cfg(target_os = "macos")]
 pub mod sysctl;
+#[cfg(target_os = "linux")]
+pub mod sysfs;
 pub mod table;
 pub mod text;
 pub mod time;
