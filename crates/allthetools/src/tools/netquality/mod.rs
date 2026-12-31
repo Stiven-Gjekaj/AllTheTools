@@ -93,10 +93,11 @@ pub fn run(args: Args) -> Result<i32> {
         (1..=64).contains(&args.connections),
         "give from 1 to 64 connections"
     );
-    let address = (args.server.as_str(), 80)
+    let addresses: Vec<SocketAddr> = (args.server.as_str(), 80)
         .to_socket_addrs()
         .with_context(|| format!("could not find the address of {}", args.server))?
-        .next()
+        .collect();
+    let address = first_that_answers(&addresses)
         .with_context(|| format!("{} has no address", args.server))?;
     let server = Server {
         host: args.server.clone(),
@@ -196,6 +197,17 @@ fn print(report: &Report) {
     for row in rows {
         println!("{:<16}{}", row[0], row[1]);
     }
+}
+
+/// The first address that takes a connection. A host can have an IPv6 address
+/// on a network whose IPv6 does not work, and then the IPv4 address answers.
+/// With no answer at all, the first address stays, and the probes then fail.
+fn first_that_answers(addresses: &[SocketAddr]) -> Option<SocketAddr> {
+    addresses
+        .iter()
+        .find(|address| TcpStream::connect_timeout(address, Duration::from_secs(2)).is_ok())
+        .or(addresses.first())
+        .copied()
 }
 
 fn connect(server: &Server) -> std::io::Result<TcpStream> {
@@ -462,5 +474,16 @@ mod tests {
         let server = server("200 OK");
         let (speed, _) = phase(&server, 2, Duration::from_secs(1), Direction::Up);
         assert!(speed > 0.0);
+    }
+
+    #[test]
+    fn an_address_that_does_not_answer_is_skipped() {
+        let bind = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let open = bind();
+        let closed = bind().local_addr().unwrap();
+        let address = open.local_addr().unwrap();
+        assert_eq!(first_that_answers(&[closed, address]), Some(address));
+        assert_eq!(first_that_answers(&[closed]), Some(closed));
+        assert_eq!(first_that_answers(&[]), None);
     }
 }
