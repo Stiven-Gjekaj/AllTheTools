@@ -237,27 +237,33 @@ pub fn unplain(input: &mut dyn BufRead, out: &mut dyn Write) -> io::Result<()> {
 }
 
 /// The offset and the bytes of one line of a dump. As in `xxd -r`, a byte is
-/// two hex digits side by side. One other character between two bytes is
-/// skipped, and two in a row are where the text starts, so a text that holds
-/// hex letters does not become bytes.
+/// two hex digits side by side, and other characters between two bytes are
+/// skipped. The text starts at two spaces, at a second other character after
+/// a byte, or at a third one after a single digit. So a text that holds hex
+/// letters does not become bytes.
 pub fn dump_line(line: &str) -> Option<(u64, Vec<u8>)> {
     let (offset, rest) = line.split_once(':')?;
     let offset = u64::from_str_radix(offset.trim(), 16).ok()?;
     let rest = rest.strip_prefix(' ').unwrap_or(rest);
     let mut bytes = Vec::new();
     let mut high: Option<u8> = None;
-    let mut other = false;
+    let mut space = false;
+    // How many other characters can still come before the next digit.
+    let mut others = 1;
     for c in rest.bytes() {
         match (nibble(c), high.take()) {
-            (Some(n), Some(h)) => bytes.push(h << 4 | n),
-            (Some(n), None) => high = Some(n),
-            (None, _) if other => break,
-            (None, _) => {
-                other = true;
-                continue;
+            (Some(n), Some(h)) => {
+                bytes.push(h << 4 | n);
+                others = 1;
             }
+            (Some(n), None) => {
+                high = Some(n);
+                others = 2;
+            }
+            (None, _) if others == 0 || (space && c == b' ') => break,
+            (None, _) => others -= 1,
         }
-        other = false;
+        space = c == b' ';
     }
     Some((offset, bytes))
 }
@@ -554,6 +560,7 @@ mod tests {
             ("00000000: 48\t65 6c  Hel", b"Hel"),
             ("00000000: 0x48 0x65", b"He"),
             ("00000000: 48-65", b"He"),
+            ("00000000: 486- 65", b"He"),
             ("00000000: 4865 6  Hel", b"He"),
             ("00000000: Hello", b""),
         ] {
