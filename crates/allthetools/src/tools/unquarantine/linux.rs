@@ -30,7 +30,13 @@ fn absent(error: &io::Error) -> bool {
 pub fn read(path: &Path) -> io::Result<Option<Mark>> {
     let path = c_path(path)?;
     for name in [ORIGIN, REFERRER] {
-        let mut buffer = vec![0u8; 4096];
+        // A URL can be longer than any fixed buffer, so the first call asks
+        // for the size only.
+        // SAFETY: both strings end with a null, and a length of zero says
+        // that there is no buffer.
+        #[allow(unsafe_code)]
+        let size = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
+        let mut buffer = vec![0u8; usize::try_from(size).unwrap_or(0)];
         // SAFETY: both strings end with a null, and the buffer holds the
         // length that the call receives.
         #[allow(unsafe_code)]
