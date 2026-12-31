@@ -111,7 +111,7 @@ pub fn find(name: &str, loader: &Loader<'_>, host: &Host, files: &dyn Files) -> 
     match loader.binary.kind {
         Kind::Elf { .. } => elf(name, loader, host, files),
         Kind::MachO { .. } => mach(name, loader, files),
-        Kind::Pe { is_64, .. } => pe(name, loader, host, files, is_64),
+        Kind::Pe { is_64, machine } => pe(name, loader, host, files, is_64, machine),
     }
 }
 
@@ -198,13 +198,22 @@ fn system_folder(path: &Path) -> bool {
 
 /// The search of Windows for a program that is not packaged: an API set,
 /// then the directory of the program, then the system directories and PATH.
-fn pe(name: &str, loader: &Loader<'_>, host: &Host, files: &dyn Files, is_64: bool) -> Found {
+/// The directory of a library that needs another library does not count. A
+/// library for another machine cannot load, so it does not count too.
+fn pe(
+    name: &str,
+    loader: &Loader<'_>,
+    host: &Host,
+    files: &dyn Files,
+    is_64: bool,
+    machine: u16,
+) -> Found {
     let lower = name.to_ascii_lowercase();
     if lower.starts_with("api-ms-win-") || lower.starts_with("ext-ms-") {
         return Found::ApiSet;
     }
     let own = loader
-        .path
+        .main_path
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
@@ -215,11 +224,25 @@ fn pe(name: &str, loader: &Loader<'_>, host: &Host, files: &dyn Files, is_64: bo
     };
     for dir in std::iter::once(&own).chain(system) {
         let path = dir.join(name);
-        if files.is_file(&path) {
+        if files.is_file(&path)
+            && files
+                .head(&path, 4096)
+                .and_then(|head| parse::pe_machine(&head))
+                .is_none_or(|found| pe_loads(machine, found))
+        {
             return Found::File(path);
         }
     }
     Found::NotFound
+}
+
+/// True when a program for one machine loads a library for the other. The
+/// system libraries of Windows on Arm hold code for x64 programs too, and
+/// their header names Arm.
+fn pe_loads(program: u16, library: u16) -> bool {
+    const X64: u16 = 0x8664;
+    const ARM64: u16 = 0xaa64;
+    program == library || (program, library) == (X64, ARM64)
 }
 
 #[cfg(test)]
@@ -532,6 +555,66 @@ mod tests {
         );
         assert_eq!(found("api-ms-win-crt-runtime-l1-1-0.dll"), Found::ApiSet);
         assert_eq!(found("missing.dll"), Found::NotFound);
+    }
+
+    fn pe_head(machine: u16) -> Vec<u8> {
+        let mut head = vec![0u8; 0x100];
+        head[..2].copy_from_slice(b"MZ");
+        head[0x3c] = 0x80;
+        head[0x80..0x84].copy_from_slice(b"PE\0\0");
+        head[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+        head
+    }
+
+    #[test]
+    fn pe_library_of_a_library_is_in_the_directory_of_the_program() {
+        let files = Memory(HashMap::from([
+            (PathBuf::from("/app/b.dll"), Vec::new()),
+            (PathBuf::from("/onpath/c.dll"), Vec::new()),
+        ]));
+        let bin = binary(Kind::Pe {
+            is_64: true,
+            machine: 0x8664,
+        });
+        let load = Loader {
+            binary: &bin,
+            path: Path::new("/onpath/a.dll"),
+            main_path: Path::new("/app/app.exe"),
+            inherited: &[],
+        };
+        let found = |name| find(name, &load, &Host::default(), &files);
+        assert_eq!(found("b.dll"), Found::File("/app/b.dll".into()));
+        assert_eq!(found("c.dll"), Found::NotFound, "beside a.dll only");
+    }
+
+    #[test]
+    fn pe_skips_a_library_for_another_machine() {
+        let files = Memory(HashMap::from([
+            (PathBuf::from("/old/a.dll"), pe_head(0x14c)),
+            (PathBuf::from("/new/a.dll"), pe_head(0x8664)),
+            (PathBuf::from("/old/b.dll"), pe_head(0x14c)),
+            (PathBuf::from("/new/arm.dll"), pe_head(0xaa64)),
+        ]));
+        let host = Host {
+            windows_dirs_64: vec!["/old".into(), "/new".into()],
+            ..Host::default()
+        };
+        let found = |machine, name| {
+            let bin = binary(Kind::Pe {
+                is_64: true,
+                machine,
+            });
+            find(
+                name,
+                &loader(&bin, Path::new("/app/app.exe")),
+                &host,
+                &files,
+            )
+        };
+        assert_eq!(found(0x8664, "a.dll"), Found::File("/new/a.dll".into()));
+        assert_eq!(found(0x8664, "b.dll"), Found::NotFound);
+        assert_eq!(found(0x8664, "arm.dll"), Found::File("/new/arm.dll".into()));
+        assert_eq!(found(0xaa64, "a.dll"), Found::NotFound);
     }
 
     #[test]

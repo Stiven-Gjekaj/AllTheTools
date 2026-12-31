@@ -172,6 +172,18 @@ pub fn elf_kind(head: &[u8]) -> Option<Kind> {
     Some(Kind::Elf { is_64, machine })
 }
 
+/// The machine from the first bytes of a PE file, or `None` when the bytes
+/// are not PE.
+pub fn pe_machine(head: &[u8]) -> Option<u16> {
+    if head.get(..2)? != b"MZ" {
+        return None;
+    }
+    let at = head.get(0x3c..0x40)?;
+    let at = u32::from_le_bytes([at[0], at[1], at[2], at[3]]) as usize;
+    let header = head.get(at..at.checked_add(6)?)?;
+    (&header[..4] == b"PE\0\0").then(|| u16::from_le_bytes([header[4], header[5]]))
+}
+
 /// Read the directories of /etc/ld.so.conf, in order.
 ///
 /// `include` gets the pattern of each `include` line and gives the text of
