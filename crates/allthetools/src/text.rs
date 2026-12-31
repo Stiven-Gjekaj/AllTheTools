@@ -30,6 +30,60 @@ pub fn clean_lines(text: &str) -> String {
         .collect()
 }
 
+/// The characters that take no column: the marks that go onto the letter
+/// before them, and the joiners. macOS writes `é` in a file name as `e` and a
+/// mark.
+const NO_COLUMN: [(char, char); 7] = [
+    ('\u{300}', '\u{36f}'),
+    ('\u{1160}', '\u{11ff}'),
+    ('\u{200b}', '\u{200f}'),
+    ('\u{20d0}', '\u{20ff}'),
+    ('\u{3099}', '\u{309a}'),
+    ('\u{fe00}', '\u{fe0f}'),
+    ('\u{fe20}', '\u{fe2f}'),
+];
+
+/// The blocks of Unicode whose characters take two columns: the scripts of
+/// China, Japan and Korea, and the emoji.
+const TWO_COLUMNS: [(char, char); 14] = [
+    ('\u{1100}', '\u{115f}'),
+    ('\u{2e80}', '\u{303e}'),
+    ('\u{3041}', '\u{a4c6}'),
+    ('\u{a960}', '\u{a97c}'),
+    ('\u{ac00}', '\u{d7a3}'),
+    ('\u{f900}', '\u{faff}'),
+    ('\u{fe30}', '\u{fe6b}'),
+    ('\u{ff01}', '\u{ff60}'),
+    ('\u{ffe0}', '\u{ffe6}'),
+    ('\u{1f300}', '\u{1f320}'),
+    ('\u{1f330}', '\u{1f64f}'),
+    ('\u{1f680}', '\u{1f6fc}'),
+    ('\u{1f900}', '\u{1faff}'),
+    ('\u{20000}', '\u{3fffd}'),
+];
+
+/// The columns that a character takes in a terminal.
+///
+/// This knows the large blocks, and not each symbol that some terminals draw
+/// wide.
+pub fn columns(c: char) -> usize {
+    let is_in = |ranges: &[(char, char)]| ranges.iter().any(|(a, b)| (*a..=*b).contains(&c));
+    if c.is_ascii() {
+        1
+    } else if is_in(&NO_COLUMN) {
+        0
+    } else if is_in(&TWO_COLUMNS) {
+        2
+    } else {
+        1
+    }
+}
+
+/// The columns that a text takes in a terminal.
+pub fn width(text: &str) -> usize {
+    text.chars().map(columns).sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,6 +100,16 @@ mod tests {
     fn a_name_in_any_language_stays() {
         let name = "caf\u{e9} \u{65e5}\u{672c} \u{5d0}\u{5d1} \u{1f600}";
         assert_eq!(clean(name), name);
+    }
+
+    #[test]
+    fn the_width_is_the_columns_of_the_terminal() {
+        assert_eq!(width("abc"), 3);
+        assert_eq!(width("caf\u{e9}"), 4);
+        assert_eq!(width("cafe\u{301}"), 4);
+        assert_eq!(width("\u{65e5}\u{672c}"), 4);
+        assert_eq!(width("\u{d55c}\u{ae00}"), 4);
+        assert_eq!(width("\u{1f600}"), 2);
     }
 
     #[test]
