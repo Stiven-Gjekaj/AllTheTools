@@ -77,6 +77,14 @@ pub fn targets(sockets: &[Socket]) -> Vec<Target> {
     out
 }
 
+/// True when the process of the target, with the same number and the same
+/// name, still listens on one of the sockets.
+pub fn still_listens(target: &Target, sockets: &[Socket]) -> bool {
+    targets(sockets)
+        .iter()
+        .any(|t| t.pid == target.pid && t.name == target.name)
+}
+
 /// An address and a port, with brackets around an IPv6 address.
 pub fn join(address: &str, port: u16) -> String {
     if address.contains(':') {
@@ -357,6 +365,17 @@ mod tests {
         ];
         let pids: Vec<u32> = targets(&sockets).iter().map(|t| t.pid).collect();
         assert_eq!(pids, [20]);
+    }
+
+    #[test]
+    fn a_number_that_went_to_another_process_is_not_the_target() {
+        let target = &targets(&[socket(20, "LISTEN")])[0];
+        assert!(still_listens(target, &[socket(20, "LISTEN")]));
+        assert!(!still_listens(target, &[socket(20, "ESTABLISHED")]));
+        assert!(!still_listens(target, &[socket(21, "LISTEN")]));
+        let mut other = socket(20, "LISTEN");
+        other.process = Some("other".to_owned());
+        assert!(!still_listens(target, &[other]));
     }
 
     #[test]

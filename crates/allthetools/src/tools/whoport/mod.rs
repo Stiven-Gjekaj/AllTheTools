@@ -164,7 +164,8 @@ fn kill(sockets: &[Socket], args: &Args) -> Result<i32> {
     }
 
     let mut failed = false;
-    for Target { pid, name, local } in targets {
+    for target in targets {
+        let Target { pid, name, local } = &target;
         if !args.yes {
             eprint!("Stop process {pid} ({name}), which uses {local}? Type yes to stop it: ");
             std::io::stderr().flush()?;
@@ -175,8 +176,11 @@ fn kill(sockets: &[Socket], args: &Args) -> Result<i32> {
                 continue;
             }
         }
-        match stop(pid, args) {
+        match stop(&target, args) {
             Ok(After::Ended) => println!("Stopped process {pid} ({name})."),
+            Ok(After::Changed) => {
+                eprintln!("Process {pid} ({name}) listens no more, so att did not stop it.");
+            }
             Ok(After::PortFree) => {
                 println!("Process {pid} ({name}) listens no more, and it did not end yet.");
             }
@@ -195,24 +199,32 @@ fn kill(sockets: &[Socket], args: &Args) -> Result<i32> {
     Ok(if failed { 1 } else { 0 })
 }
 
-/// What a process does after att asked it to stop.
+/// What happened to a process that att had to stop.
 enum After {
     Ended,
-    /// The process is still there, and it holds none of the ports.
+    /// The process is still there, and it listens on none of the ports.
     PortFree,
     Listens,
+    /// The process listened no more before att stopped it.
+    Changed,
 }
 
 /// Stop one process, and look at what it does then. A process can refuse the
 /// request, or need more time than it gets here.
-fn stop(pid: u32, args: &Args) -> Result<After> {
-    let process = host::Process::open(pid)?;
+///
+/// The person can take a long time to answer, and the number can go to
+/// another process in that time. So this reads the sockets again first.
+fn stop(target: &Target, args: &Args) -> Result<After> {
+    let process = host::Process::open(target.pid);
+    if !parse::still_listens(target, &read(args)?) {
+        return Ok(After::Changed);
+    }
+    let process = process?;
     process.stop()?;
     if process.wait(GRACE) {
         return Ok(After::Ended);
     }
-    let holds = read(args)?.iter().any(|s| s.pid == Some(pid));
-    Ok(if holds {
+    Ok(if parse::still_listens(target, &read(args)?) {
         After::Listens
     } else {
         After::PortFree
