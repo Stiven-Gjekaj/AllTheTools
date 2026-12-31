@@ -8,7 +8,7 @@
 //! It reads the binary and runs nothing. The `ldd` of Linux can run the
 //! program, and this one cannot.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -51,6 +51,9 @@ pub struct Entry {
     pub depth: usize,
     /// In a tree, the library is already in the tree above this line.
     pub repeat: bool,
+    /// The program starts without the library, because each way to it goes
+    /// through a weak link.
+    pub optional: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -79,7 +82,7 @@ pub fn run(args: Args) -> Result<i32> {
         missing += report
             .libraries
             .iter()
-            .filter(|e| e.status == "not found" && !e.repeat)
+            .filter(|e| e.status == "not found" && !e.repeat && !e.optional)
             .count();
         if args.json {
             println!("{}", serde_json::to_string(&report)?);
@@ -132,6 +135,7 @@ fn print(report: &Report, many: bool, tree: bool) {
                 " (a system library of macOS, which this host cannot check)".to_owned()
             }
             ("API set", _) => " (API set, which Windows maps when the program starts)".to_owned(),
+            _ if entry.optional => " => not found (optional)".to_owned(),
             _ => " => not found".to_owned(),
         };
         let seen = if entry.repeat { " (see above)" } else { "" };
@@ -150,82 +154,134 @@ pub fn walk(
     max_depth: Option<usize>,
     tree: bool,
 ) -> Vec<Entry> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
+    let mut walk = Walk {
+        main_path: path,
+        kind: root.kind,
+        host,
+        files,
+        seen: HashSet::new(),
+        required: HashSet::new(),
+        strong: HashMap::new(),
+        out: Vec::new(),
+    };
+    let start = Node {
+        path: path.to_path_buf(),
+        binary: root.clone(),
+        inherited: Vec::new(),
+        depth: 1,
+    };
     if tree {
-        visit(path, root, path, &[], host, files, 1, &mut seen, &mut out);
-        return out;
-    }
-
-    let mut queue = VecDeque::from([(path.to_path_buf(), root.clone(), Vec::new(), 1usize)]);
-    while let Some((from_path, from, inherited, depth)) = queue.pop_front() {
-        if max_depth.is_some_and(|max| depth > max) {
-            continue;
-        }
-        let loader = Loader {
-            binary: &from,
-            path: &from_path,
-            main_path: path,
-            inherited: &inherited,
-        };
-        let rpaths = loader.rpaths();
-        for name in &from.needed {
-            if !seen.insert(key(name, root.kind)) {
-                continue;
+        walk.visit(&start);
+    } else {
+        let mut queue = VecDeque::from([start]);
+        while let Some(node) = queue.pop_front() {
+            if max_depth.is_none_or(|max| node.depth <= max) {
+                queue.extend(walk.level(&node));
             }
-            let found = resolve::find(name, &loader, host, files);
-            if let Found::File(file) = &found
-                && let Some(child) = read_library(file, root.kind)
-            {
-                queue.push_back((file.clone(), child, rpaths.clone(), depth + 1));
-            }
-            out.push(entry(name, found, depth, false));
         }
     }
-    out
+    walk.require(&root.needed, &root.weak);
+    for entry in &mut walk.out {
+        entry.optional = !walk.required.contains(&key(&entry.name, root.kind));
+    }
+    walk.out
 }
 
-#[allow(clippy::too_many_arguments)]
-fn visit(
-    from_path: &Path,
-    from: &Binary,
-    main_path: &Path,
-    inherited: &[String],
-    host: &Host,
-    files: &dyn Files,
+/// One binary of the walk.
+struct Node {
+    path: PathBuf,
+    binary: Binary,
+    /// The search paths that it has from the binaries that loaded it.
+    inherited: Vec<String>,
     depth: usize,
-    seen: &mut HashSet<String>,
-    out: &mut Vec<Entry>,
-) {
-    let loader = Loader {
-        binary: from,
-        path: from_path,
-        main_path,
-        inherited,
-    };
-    let rpaths = loader.rpaths();
-    for name in &from.needed {
-        let found = resolve::find(name, &loader, host, files);
-        let first = seen.insert(key(name, from.kind));
-        let child = match (&found, first) {
-            (Found::File(file), true) => read_library(file, from.kind).map(|b| (file.clone(), b)),
+}
+
+struct Walk<'a> {
+    main_path: &'a Path,
+    kind: Kind,
+    host: &'a Host,
+    files: &'a dyn Files,
+    seen: HashSet<String>,
+    /// The libraries that the program cannot start without.
+    required: HashSet<String>,
+    /// The libraries that each library cannot load without.
+    strong: HashMap<String, Vec<String>>,
+    out: Vec<Entry>,
+}
+
+impl Walk<'_> {
+    /// Look for one library of a binary, and give it when it is new and can
+    /// be read.
+    fn step(&mut self, node: &Node, name: &str, repeat: bool) -> Option<Node> {
+        let loader = Loader {
+            binary: &node.binary,
+            path: &node.path,
+            main_path: self.main_path,
+            inherited: &node.inherited,
+        };
+        let found = resolve::find(name, &loader, self.host, self.files);
+        let child = match &found {
+            Found::File(file) if !repeat => read_library(file, self.kind).map(|binary| Node {
+                path: file.clone(),
+                binary,
+                inherited: loader.rpaths(),
+                depth: node.depth + 1,
+            }),
             _ => None,
         };
-        out.push(entry(name, found, depth, !first));
-        if let Some((file, binary)) = child {
-            visit(
-                &file,
-                &binary,
-                main_path,
-                &rpaths,
-                host,
-                files,
-                depth + 1,
-                seen,
-                out,
-            );
+        if let Some(child) = &child {
+            let strong = strong(&child.binary.needed, &child.binary.weak);
+            self.strong.insert(key(name, self.kind), strong);
+        }
+        self.out.push(entry(name, found, node.depth, repeat));
+        child
+    }
+
+    /// The new libraries of one binary.
+    fn level(&mut self, node: &Node) -> Vec<Node> {
+        let mut children = Vec::new();
+        for name in &node.binary.needed {
+            if self.seen.insert(key(name, self.kind)) {
+                children.extend(self.step(node, name, false));
+            }
+        }
+        children
+    }
+
+    /// Each library of one binary, with its own libraries under it.
+    fn visit(&mut self, node: &Node) {
+        for name in &node.binary.needed {
+            let first = self.seen.insert(key(name, self.kind));
+            if let Some(child) = self.step(node, name, !first) {
+                self.visit(&child);
+            }
         }
     }
+
+    /// Mark the libraries that a program with these names cannot start
+    /// without. A library that is missing under a weak library stops only
+    /// the weak library.
+    fn require(&mut self, needed: &[String], weak: &[String]) {
+        let mut open = strong(needed, weak);
+        while let Some(name) = open.pop() {
+            let key = key(&name, self.kind);
+            if let Some(next) = self.strong.get(&key)
+                && !self.required.contains(&key)
+            {
+                open.extend(next.iter().cloned());
+            }
+            self.required.insert(key);
+        }
+    }
+}
+
+/// The names that are not weak.
+fn strong(needed: &[String], weak: &[String]) -> Vec<String> {
+    needed
+        .iter()
+        .filter(|name| !weak.contains(name))
+        .cloned()
+        .collect()
 }
 
 /// Windows names a library in any case, so the key of a PE library is in
@@ -259,6 +315,7 @@ fn entry(name: &str, found: Found, depth: usize, repeat: bool) -> Entry {
         status,
         depth,
         repeat,
+        optional: false,
     }
 }
 
@@ -417,7 +474,59 @@ fn wildcard(pattern: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::wildcard;
+    use super::parse::{Binary, Kind};
+    use super::{Host, Walk, wildcard};
+
+    /// The names that a program cannot start without, from the names that it
+    /// needs and from the strong links of each library.
+    fn required(needed: &[&str], weak: &[&str], strong: &[(&str, &[&str])]) -> Vec<String> {
+        let owned = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let mut walk = Walk {
+            main_path: "/app/tool".as_ref(),
+            kind: Kind::MachO { cputype: 0 },
+            host: &Host::default(),
+            files: &super::Disk,
+            seen: Default::default(),
+            required: Default::default(),
+            strong: strong
+                .iter()
+                .map(|(name, needs)| ((*name).to_owned(), owned(needs)))
+                .collect(),
+            out: Vec::new(),
+        };
+        walk.require(&owned(needed), &owned(weak));
+        let mut names: Vec<String> = walk.required.into_iter().collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_library_is_required_when_one_strong_way_reaches_it() {
+        // The weak library needs c, and nothing else does.
+        assert_eq!(required(&["a", "b"], &["b"], &[("b", &["c"])]), ["a"]);
+        // The library a needs the weak library too, so b and c are required.
+        let strong: &[(&str, &[&str])] = &[("a", &["b"]), ("b", &["c", "a"])];
+        assert_eq!(required(&["a", "b"], &["b"], strong), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_missing_weak_library_is_optional() {
+        let binary = Binary {
+            kind: Kind::MachO { cputype: 0 },
+            needed: vec!["/none/a.dylib".to_owned(), "/none/b.dylib".to_owned()],
+            weak: vec!["/none/b.dylib".to_owned()],
+            rpath: Vec::new(),
+            runpath: Vec::new(),
+            interpreter: None,
+        };
+        for tree in [false, true] {
+            let path = "/none/tool".as_ref();
+            let entries = super::walk(path, &binary, &Host::default(), &super::Disk, None, tree);
+            let optional: Vec<bool> = entries.iter().map(|e| e.optional).collect();
+            assert_eq!(optional, [false, true]);
+            assert!(entries.iter().all(|e| e.status == "not found"));
+        }
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

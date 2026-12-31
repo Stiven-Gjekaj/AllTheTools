@@ -150,7 +150,7 @@ fn ip() {
 #[test]
 fn ldd() {
     holds::<tools::ldd::Report>(&["file", "format", "interpreter", "libraries"]);
-    holds::<tools::ldd::Entry>(&["name", "path", "status", "depth", "repeat"]);
+    holds::<tools::ldd::Entry>(&["name", "path", "status", "depth", "repeat", "optional"]);
 }
 
 #[test]

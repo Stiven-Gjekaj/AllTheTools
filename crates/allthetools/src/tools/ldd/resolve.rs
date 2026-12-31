@@ -251,6 +251,7 @@ mod tests {
         Binary {
             kind,
             needed: Vec::new(),
+            weak: Vec::new(),
             rpath: Vec::new(),
             runpath: Vec::new(),
             interpreter: None,
