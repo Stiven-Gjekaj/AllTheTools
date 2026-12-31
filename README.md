@@ -6,6 +6,7 @@
 
 _One binary. The same command on Windows, on macOS, and on Linux._
 
+[![Downloads](https://img.shields.io/github/downloads/Stiven-Gjekaj/AllTheTools/total?style=for-the-badge&label=downloads&labelColor=030712&color=c4b5fd&logo=github&logoColor=c4b5fd)](https://github.com/Stiven-Gjekaj/AllTheTools/releases)
 ![Rust](https://img.shields.io/badge/rust-14b8a6?style=for-the-badge&logo=rust&logoColor=030712)
 ![Windows](https://img.shields.io/badge/windows-38bdf8?style=for-the-badge&logo=windows&logoColor=030712)
 ![macOS](https://img.shields.io/badge/macos-818cf8?style=for-the-badge&logo=apple&logoColor=030712)
