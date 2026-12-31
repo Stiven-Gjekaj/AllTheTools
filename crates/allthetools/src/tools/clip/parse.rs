@@ -68,8 +68,14 @@ pub fn linux(wayland: bool, x11: bool, has: &dyn Fn(&str) -> bool) -> Result<Lin
 }
 
 /// Text for the clipboard of Windows: UTF-16 with a null at the end.
-pub fn utf16(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
+///
+/// The first null ends the text there, so a text that holds one is refused.
+/// Without this the rest of the text goes away with no message.
+pub fn utf16(text: &str) -> Result<Vec<u16>> {
+    if text.contains('\0') {
+        bail!("the text holds a NUL character, and the clipboard of Windows cannot keep it");
+    }
+    Ok(text.encode_utf16().chain(std::iter::once(0)).collect())
 }
 
 /// Text from the clipboard of Windows, up to the first null.
@@ -124,9 +130,15 @@ mod tests {
     #[test]
     fn utf16_round_trips_and_ends_with_a_null() {
         let text = "caf\u{e9} \u{1f600}\r\nline";
-        let units = utf16(text);
+        let units = utf16(text).unwrap();
         assert_eq!(units.last(), Some(&0));
         assert_eq!(from_utf16(&units), text);
+    }
+
+    #[test]
+    fn utf16_refuses_a_text_that_would_lose_its_end() {
+        let error = utf16("one\0two").unwrap_err();
+        assert!(error.to_string().contains("NUL"), "{error}");
     }
 
     #[test]
