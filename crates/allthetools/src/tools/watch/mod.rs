@@ -5,7 +5,6 @@
 //! tool takes the main options of `watch`: the interval, the marks on the
 //! changes, and an exit when the output changes or the command fails.
 
-use std::io::Write;
 use std::process::Command;
 use std::time::Duration;
 
@@ -105,21 +104,23 @@ pub fn run(args: Args) -> Result<i32> {
         } else {
             lines.clone()
         };
-        let mut out = std::io::stdout().lock();
         // Move to the top left, and clear the screen.
-        write!(out, "\x1b[H\x1b[2J")?;
+        let mut frame = String::from("\x1b[H\x1b[2J");
         if !args.no_title {
             let title: String = screen::title(interval, &command, result.code)
                 .chars()
                 .take(cols)
                 .collect();
-            writeln!(out, "{title}\n")?;
+            frame.push_str(&format!("{title}\n\n"));
         }
         for line in &marked {
-            writeln!(out, "{line}")?;
+            frame.push_str(line);
+            frame.push('\n');
         }
-        out.flush()?;
-        drop(out);
+        crate::out::bytes(frame.as_bytes());
+        if crate::out::closed() {
+            return Ok(0);
+        }
 
         if args.error_exit && result.code != Some(0) {
             return Ok(result.code.unwrap_or(1));

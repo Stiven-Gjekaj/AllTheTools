@@ -286,3 +286,24 @@ fn the_signal_kill_gives_137_on_each_host() {
     let status = server(command).child.wait().expect("att ends");
     assert_eq!(status.code(), Some(137));
 }
+
+#[test]
+fn whoport_stops_each_server_when_its_reader_is_gone() {
+    let start = || {
+        let mut command = Command::new(this_binary());
+        command.args(SERVER);
+        server(command)
+    };
+    let (mut one, mut two) = (start(), start());
+    let ports = [one.port.to_string(), two.port.to_string()];
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    let mut run = Command::new(ATT)
+        .args(["whoport", &ports[0], &ports[1], "--kill", "--yes"])
+        .stdout(writer)
+        .spawn()
+        .expect("att starts");
+    one.child.wait().expect("the first server ends");
+    two.child.wait().expect("the second server ends");
+    assert_eq!(run.wait().expect("att ends").code(), Some(0));
+}

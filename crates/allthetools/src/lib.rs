@@ -5,6 +5,10 @@
 
 use clap::Parser;
 
+// This module comes first, because its macros reach only what follows.
+#[macro_use]
+pub mod out;
+
 pub mod alias;
 pub mod cli;
 #[cfg(test)]
@@ -69,11 +73,19 @@ pub fn run() -> i32 {
         Command::Wifi(args) => tools::wifi::run(args),
         Command::Wol(args) => tools::wol::run(args),
     };
-    match result {
+    let code = match result {
         Ok(code) => code,
         Err(e) => {
             eprintln!("att: {e:#}");
             1
         }
+    };
+    match out::finish() {
+        // The answer did not arrive, so this is no success.
+        Some(e) if code == 0 => {
+            eprintln!("att: could not write the output: {e}");
+            1
+        }
+        _ => code,
     }
 }
