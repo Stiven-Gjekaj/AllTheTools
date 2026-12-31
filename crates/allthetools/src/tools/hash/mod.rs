@@ -99,10 +99,15 @@ fn check_lists(lists: &[String], args: &Args) -> Result<i32> {
                 .unwrap_or_default()
         };
         let reader = BufReader::new(open(list)?);
-        let mut found = 0;
+        let (mut found, mut unknown) = (0u64, 0u64);
         for text in reader.lines() {
-            let Some(line) = check::line(&text?) else {
-                continue;
+            let line = match check::line(&text?) {
+                check::Read::Line(line) => line,
+                check::Read::Nothing => continue,
+                check::Read::Unknown => {
+                    unknown += 1;
+                    continue;
+                }
             };
             found += 1;
             let path = base.join(&line.name);
@@ -128,6 +133,11 @@ fn check_lists(lists: &[String], args: &Args) -> Result<i32> {
         if found == 0 {
             bail!("{list} holds no line of a checksum");
         }
+        if unknown > 0 {
+            eprintln!(
+                "att: WARNING: {unknown} lines of {list} are not checksum lines, and att did not check them"
+            );
+        }
     }
     if bad > 0 {
         eprintln!("att: {bad} of {checked} files did not match");
@@ -146,4 +156,58 @@ fn check_lists(lists: &[String], args: &Args) -> Result<i32> {
     } else {
         0
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// A new folder for one test, which goes away with the test.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("att-hash-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            Folder(path)
+        }
+
+        fn write(&self, name: &str, bytes: impl AsRef<[u8]>) -> String {
+            let path = self.0.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path.to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sum(bytes: &[u8]) -> String {
+        digest_of(bytes, Algorithm::Sha256).unwrap()
+    }
+
+    /// The exit code of `att hash -c` for these lists.
+    fn check(lists: &[&str]) -> i32 {
+        run(Args {
+            files: lists.iter().map(|l| (*l).to_owned()).collect(),
+            algorithm: Algorithm::Sha256,
+            check: true,
+            quiet: false,
+            ignore_missing: false,
+        })
+        .unwrap_or(1)
+    }
+
+    #[test]
+    fn a_list_with_a_byte_order_mark_finds_a_changed_first_file() {
+        let folder = Folder::new("bom");
+        folder.write("a", "changed");
+        folder.write("b", "two");
+        let text = format!("\u{feff}{}  a\n{}  b\n", sum(b"one"), sum(b"two"));
+        assert_eq!(check(&[&folder.write("SUMS", text)]), 2);
+    }
 }

@@ -16,13 +16,30 @@ pub struct Line {
     pub name: String,
 }
 
-/// Read one line. A blank line, a comment, or a line of another form gives
-/// None.
-pub fn line(text: &str) -> Option<Line> {
+/// What one line of a list says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Read {
+    /// A checksum and its file.
+    Line(Line),
+    /// A blank line or a comment.
+    Nothing,
+    /// Text of another form. The person must know about it, because it can
+    /// be a checksum with an error in it.
+    Unknown,
+}
+
+/// Read one line.
+pub fn line(text: &str) -> Read {
     let text = text.trim_end_matches(['\r', '\n']);
+    // Some programs of Windows start a file with a byte order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.trim().is_empty() || text.starts_with('#') {
-        return None;
+        return Read::Nothing;
     }
+    checksum(text).map_or(Read::Unknown, Read::Line)
+}
+
+fn checksum(text: &str) -> Option<Line> {
     // BSD: TAG (name) = digest
     if let Some((left, digest)) = text.rsplit_once(") = ")
         && let Some((tag, name)) = left.split_once(" (")
@@ -60,6 +77,14 @@ mod tests {
 
     const DIGEST: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
+    /// The checksum of a line that has one.
+    fn good(text: &str) -> Line {
+        match line(text) {
+            Read::Line(line) => line,
+            other => panic!("{text:?} gives {other:?}"),
+        }
+    }
+
     #[test]
     fn the_gnu_form_is_read_in_text_and_in_binary_mode() {
         let expected = Line {
@@ -67,30 +92,37 @@ mod tests {
             digest: DIGEST.to_owned(),
             name: "my file.iso".to_owned(),
         };
-        assert_eq!(
-            line(&format!("{DIGEST}  my file.iso")),
-            Some(expected.clone())
-        );
-        assert_eq!(line(&format!("{DIGEST} *my file.iso\r\n")), Some(expected));
+        assert_eq!(good(&format!("{DIGEST}  my file.iso")), expected);
+        assert_eq!(good(&format!("{DIGEST} *my file.iso\r\n")), expected);
     }
 
     #[test]
     fn the_bsd_form_is_read() {
-        let got = line(&format!("SHA256 (a (1).iso) = {}", DIGEST.to_uppercase())).unwrap();
+        let got = good(&format!("SHA256 (a (1).iso) = {}", DIGEST.to_uppercase()));
         assert_eq!(got.algorithm, Algorithm::Sha256);
         assert_eq!(got.name, "a (1).iso");
         assert_eq!(got.digest, DIGEST);
-        let md5 = line("MD5 (x) = d41d8cd98f00b204e9800998ecf8427e").unwrap();
+        let md5 = good("MD5 (x) = d41d8cd98f00b204e9800998ecf8427e");
         assert_eq!(md5.algorithm, Algorithm::Md5);
     }
 
     #[test]
-    fn other_lines_are_skipped() {
-        assert_eq!(line(""), None);
-        assert_eq!(line("# a comment"), None);
-        assert_eq!(line("not a checksum"), None);
-        assert_eq!(line(&format!("{}  x", &DIGEST[..63])), None);
-        assert_eq!(line(&format!("{}zz  x", &DIGEST[..62])), None);
-        assert_eq!(line(&format!("{DIGEST}x name")), None);
+    fn a_blank_line_and_a_comment_say_nothing() {
+        assert_eq!(line(""), Read::Nothing);
+        assert_eq!(line(" \r\n"), Read::Nothing);
+        assert_eq!(line("# a comment"), Read::Nothing);
+    }
+
+    #[test]
+    fn a_line_of_another_form_is_not_the_same_as_a_blank_line() {
+        assert_eq!(line("not a checksum"), Read::Unknown);
+        assert_eq!(line(&format!("{}  x", &DIGEST[..63])), Read::Unknown);
+        assert_eq!(line(&format!("{}zz  x", &DIGEST[..62])), Read::Unknown);
+        assert_eq!(line(&format!("{DIGEST}x name")), Read::Unknown);
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_hide_the_first_line() {
+        assert_eq!(good(&format!("\u{feff}{DIGEST}  a")).name, "a");
     }
 }
