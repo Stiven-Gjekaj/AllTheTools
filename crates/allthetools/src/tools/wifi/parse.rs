@@ -59,7 +59,9 @@ pub fn apple_security(code: i64) -> &'static str {
         2 => "WPA",
         3 => "WPA/WPA2",
         4 => "WPA2",
-        7..=10 => "WPA2 Enterprise",
+        7 => "WPA Enterprise",
+        8 => "WPA/WPA2 Enterprise",
+        9 => "WPA2 Enterprise",
         11 => "WPA3",
         12 => "WPA3 Enterprise",
         13 => "WPA2/WPA3",
@@ -74,8 +76,10 @@ pub fn apple_security(code: i64) -> &'static str {
 /// The values for two modes at once, such as 13 for WPA2/WPA3, are not in
 /// the list. CoreWLAN says that a WPA2 network supports 13, because one of
 /// the two modes matches. A network that supports WPA3 and WPA2 matches 11
-/// first, and is WPA3.
-pub const APPLE_SECURITY_ORDER: [i64; 11] = [11, 12, 9, 4, 3, 2, 7, 8, 14, 1, 0];
+/// first, and is WPA3. For the same reason, 2 and 7 for WPA alone come before
+/// 3 and 8 for WPA and WPA2: a network that supports WPA2 matches 4 or 9
+/// before them.
+pub const APPLE_SECURITY_ORDER: [i64; 11] = [11, 12, 9, 4, 2, 3, 7, 8, 14, 1, 0];
 
 /// The name of an authentication algorithm of the WLAN API of Windows, from
 /// DOT11_AUTH_ALGORITHM.
@@ -229,5 +233,17 @@ mod tests {
         sort(&mut networks);
         assert_eq!(networks[0].signal_dbm, Some(-40));
         assert_eq!(networks[2].signal_dbm, None);
+    }
+
+    // The numbers of CWSecurity in CoreWLANTypes.h.
+    #[test]
+    fn apple_security_does_not_call_wpa_by_the_name_of_wpa2() {
+        assert_eq!(apple_security(7), "WPA Enterprise");
+        assert_eq!(apple_security(8), "WPA/WPA2 Enterprise");
+        assert_eq!(apple_security(9), "WPA2 Enterprise");
+        assert_eq!(apple_security(10), "unknown", "any Enterprise mode");
+        let place = |code| APPLE_SECURITY_ORDER.iter().position(|c| *c == code);
+        assert!(place(2) < place(3));
+        assert!(place(7) < place(8));
     }
 }
