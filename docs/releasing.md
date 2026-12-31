@@ -16,6 +16,9 @@ Every item has to be true, and not only probably true.
   includes the job that checks the package scripts.
 - The version in the root `Cargo.toml` is the version of the release.
 - [CHANGELOG.md](../CHANGELOG.md) has a section for the version.
+- A run of the release workflow by hand passes, as
+  [Test the workflow without a release](#test-the-workflow-without-a-release)
+  shows.
 
 ## Cut a release
 
