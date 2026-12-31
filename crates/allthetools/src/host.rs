@@ -150,6 +150,22 @@ pub fn alive(pid: libc::pid_t) -> bool {
     result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
+/// Run lsof on macOS. Its exit code 1 can mean that it found nothing, so the
+/// tool decides what the code says.
+///
+/// lsof writes a character that is not ASCII as `\xc3\xa9` when the locale is
+/// not UTF-8, as in cron and in a launchd job.
+#[cfg(target_os = "macos")]
+pub fn lsof(args: &[&str]) -> Result<std::process::Output> {
+    Command::new("lsof")
+        .args(args)
+        .env("LC_ALL", "en_US.UTF-8")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .context("could not start lsof")
+}
+
 /// Run a PowerShell script on Windows, and give its output as text.
 ///
 /// The script sets the output encoding to UTF-8 first, so a name in any

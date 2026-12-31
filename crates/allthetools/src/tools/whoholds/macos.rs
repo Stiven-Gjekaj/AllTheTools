@@ -5,11 +5,11 @@
 
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 
 use super::parse::{self, Holder};
+use crate::host;
 
 /// True when the path is the root of a volume: its parent is on another
 /// device.
@@ -30,15 +30,7 @@ pub fn holders(target: &Path) -> Result<Vec<Holder>> {
         args.push("+D");
     }
     args.push(&path);
-    let out = Command::new("lsof")
-        .args(&args)
-        // lsof writes a character that is not ASCII as `\xc3\xa9` when the
-        // locale is not UTF-8, as in cron and in a launchd job.
-        .env("LC_ALL", "en_US.UTF-8")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .context("could not start lsof")?;
+    let out = host::lsof(&args)?;
     // lsof gives exit code 1 when no process holds the path. With +D it gives
     // 1 also when it found one, so an answer counts more than the code.
     if out.stdout.is_empty() && !matches!(out.status.code(), Some(0 | 1)) {
