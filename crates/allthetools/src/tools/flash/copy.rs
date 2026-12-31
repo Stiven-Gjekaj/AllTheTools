@@ -128,6 +128,16 @@ pub fn verify(
         }
         offset += n as u64;
         progress(offset, size);
+        if n < CHUNK {
+            break;
+        }
+    }
+    if offset != size {
+        bail!(
+            "the image gave {} bytes, and its size is {}. It changed after the write, so att did not check the rest",
+            crate::size::grouped(offset),
+            crate::size::grouped(size)
+        );
     }
     Ok(None)
 }
@@ -216,6 +226,17 @@ mod tests {
         let data = image(1000);
         let mut drive = Memory::honest(4096);
         assert!(write(&mut &data[..], 2000, &mut drive, &mut |_, _| {}).is_err());
+    }
+
+    #[test]
+    fn an_image_that_becomes_shorter_does_not_pass_the_check() {
+        let data = image(4096);
+        let mut drive = Memory::honest(8192);
+        write(&mut &data[..], 4096, &mut drive, &mut |_, _| {}).unwrap();
+        for kept in [0, 1000, 1024, 4095] {
+            let found = verify(&mut &data[..kept], 4096, &mut drive, &mut |_, _| {});
+            assert!(found.is_err(), "{kept} bytes gave {found:?}");
+        }
     }
 
     #[test]
