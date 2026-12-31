@@ -39,6 +39,7 @@ pub struct Display {
     pub model_year: bool,
     pub version: String,
     pub digital: bool,
+    /// The size of the screen. Zero says that the display gives none.
     pub width_cm: u8,
     pub height_cm: u8,
     /// The mode that the maker prefers, which is usually the native mode.
@@ -140,6 +141,12 @@ pub fn decode(bytes: &[u8], source: Option<String>) -> Result<Display> {
         })
         .collect();
     let week = bytes[16];
+    // When one of the two is zero, the other is an aspect ratio, and the
+    // display gives no size.
+    let (width_cm, height_cm) = match (bytes[21], bytes[22]) {
+        (0, _) | (_, 0) => (0, 0),
+        size => size,
+    };
     let mut display = Display {
         source,
         maker,
@@ -152,8 +159,8 @@ pub fn decode(bytes: &[u8], source: Option<String>) -> Result<Display> {
         model_year: week == 0xff,
         version: format!("{}.{}", bytes[18], bytes[19]),
         digital: bytes[20] & 0x80 != 0,
-        width_cm: bytes[21],
-        height_cm: bytes[22],
+        width_cm,
+        height_cm,
         preferred: None,
         vertical_hz: None,
         horizontal_khz: None,
@@ -429,5 +436,15 @@ mod tests {
         assert_eq!(ranges(0b0011), ((303, 360), (30, 200)));
         assert_eq!(ranges(0b1000), ((48, 105), (30, 455)));
         assert_eq!(ranges(0b1100), ((48, 105), (285, 455)));
+    }
+
+    #[test]
+    fn an_aspect_ratio_is_no_size() {
+        for (width, height) in [(79, 0), (0, 79), (0, 0)] {
+            let mut b = bytes(PORTABLE);
+            (b[21], b[22]) = (width, height);
+            let d = decode(&b, None).unwrap();
+            assert_eq!((d.width_cm, d.height_cm), (0, 0));
+        }
     }
 }
