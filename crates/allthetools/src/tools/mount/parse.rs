@@ -5,8 +5,10 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+
+use crate::disks::{Disk, parse::Mounted};
 
 /// The kind of an image file, from its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +120,35 @@ pub fn udisks_loop(text: &str) -> Option<String> {
 pub fn udisks_mount(text: &str) -> Option<String> {
     let (_, point) = text.trim().split_once(" at ")?;
     Some(point.trim().trim_end_matches('.').to_owned())
+}
+
+/// Check that a Linux drive is a loop device that may go, and give its
+/// mounts in the order to unmount them.
+pub fn detachable(disk: &Disk) -> Result<Vec<Mounted>> {
+    let number = disk.id.strip_prefix("loop").unwrap_or_default();
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        bail!(
+            "{} is not a disk image. att eject makes a drive safe to remove",
+            disk.id
+        );
+    }
+    if disk.system {
+        bail!("{} holds a part of the running system", disk.id);
+    }
+    if let Some(by) = disk.held.first() {
+        bail!(
+            "{} is in use by {by}. Close it first, and try again",
+            disk.id
+        );
+    }
+    let mut mounted = disk.mounted();
+    mounted.reverse();
+    Ok(mounted)
+}
+
+/// A mount that the drive with this name still has, in a new list.
+pub fn still_mounted(id: &str, list: &[Disk]) -> Option<Mounted> {
+    list.iter().find(|d| d.id == id)?.mounted().pop()
 }
 
 /// A text for a PowerShell string in single quotes. PowerShell also reads the
@@ -261,6 +292,46 @@ mod tests {
             udisks_mount("Mounted /dev/loop3 at /media/me/Ubuntu 24.04 LTS amd64\n").as_deref(),
             Some("/media/me/Ubuntu 24.04 LTS amd64")
         );
+    }
+
+    #[test]
+    fn only_a_loop_device_that_is_free_may_go() {
+        let mount = |point: &str| Mounted {
+            device: "/dev/loop3".to_owned(),
+            point: point.to_owned(),
+        };
+        let image = Disk {
+            id: "loop3".to_owned(),
+            mounts: vec![mount("/mnt/a"), mount("/mnt/a/b")],
+            ..Disk::default()
+        };
+        assert_eq!(
+            detachable(&image).unwrap(),
+            [mount("/mnt/a/b"), mount("/mnt/a")]
+        );
+        for id in ["sdb", "loop", "loopback", "loop3p1", "dm-0", "nvme0n1"] {
+            let other = Disk {
+                id: id.to_owned(),
+                ..image.clone()
+            };
+            assert!(detachable(&other).is_err(), "{id}");
+        }
+        let held = Disk {
+            held: vec!["dm-0".to_owned()],
+            ..image.clone()
+        };
+        assert!(detachable(&held).is_err());
+        let system = Disk {
+            system: true,
+            ..image.clone()
+        };
+        assert!(detachable(&system).is_err());
+
+        assert_eq!(
+            still_mounted("loop3", std::slice::from_ref(&image)),
+            Some(mount("/mnt/a/b"))
+        );
+        assert_eq!(still_mounted("loop4", &[image]), None);
     }
 
     #[test]
