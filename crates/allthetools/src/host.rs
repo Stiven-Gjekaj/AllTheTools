@@ -133,9 +133,13 @@ pub fn exit_code(status: std::process::ExitStatus) -> i32 {
 }
 
 /// True when the process exists. A process of another user gives EPERM, and
-/// it exists too.
+/// it exists too. The number 0 is no process: the host reads it as the own
+/// group.
 #[cfg(unix)]
 pub fn alive(pid: libc::pid_t) -> bool {
+    if pid <= 0 {
+        return false;
+    }
     // SAFETY: signal 0 checks the process and sends nothing.
     #[allow(unsafe_code)]
     let result = unsafe { libc::kill(pid, 0) };
@@ -201,5 +205,15 @@ mod tests {
         // A program that ends well and reads only a part is a failure too.
         let error = feed("sh", &["-c", "exit 0"], &input, None).unwrap_err();
         assert!(error.to_string().contains("could not write"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_number_of_a_process_is_alive() {
+        let own = libc::pid_t::try_from(std::process::id()).unwrap();
+        assert!(super::alive(own));
+        // The host reads 0 and a negative number as a group of processes.
+        assert!(!super::alive(0));
+        assert!(!super::alive(-1));
     }
 }
