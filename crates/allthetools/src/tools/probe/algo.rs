@@ -191,6 +191,7 @@ pub fn wrap_places(block: u64) -> Vec<u64> {
 struct Run<'a> {
     drive: &'a mut dyn Blocks,
     nonce: u64,
+    stop: &'a dyn Fn() -> bool,
     /// The copy of each block that the test wrote, from before its first
     /// write.
     copies: BTreeMap<u64, Vec<u8>>,
@@ -202,6 +203,16 @@ struct Run<'a> {
 impl Run<'_> {
     fn offset(block: u64) -> u64 {
         block * BLOCK
+    }
+
+    fn go_on(&self) -> io::Result<()> {
+        if (self.stop)() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "a signal stopped it",
+            ));
+        }
+        Ok(())
     }
 
     /// Keep a copy of the block, the first time only. A block that a read
@@ -239,6 +250,7 @@ impl Run<'_> {
     /// True when the block keeps its own data, with each place that it can
     /// wrap to written after it.
     fn good(&mut self, block: u64) -> io::Result<bool> {
+        self.go_on()?;
         let places = wrap_places(block);
         if !self.keep(block) || !places.iter().all(|p| self.keep(*p)) {
             return Ok(false);
@@ -320,10 +332,13 @@ impl Run<'_> {
 }
 
 /// Run the test. `nonce` makes the markers of this run differ from any
-/// marker that an earlier run left on the drive.
+/// marker that an earlier run left on the drive. The test asks `stop` before
+/// each block. When it says true, the test writes the copies back and gives
+/// an error. Nothing stops the restore.
 pub fn probe(
     drive: &mut dyn Blocks,
     nonce: u64,
+    stop: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Outcome, Failure> {
     let announced = drive.size() / BLOCK * BLOCK;
@@ -339,6 +354,7 @@ pub fn probe(
     let mut run = Run {
         drive,
         nonce,
+        stop,
         copies: BTreeMap::new(),
         wrote: false,
         buffer: Aligned::new(BLOCK as usize),
@@ -384,6 +400,7 @@ fn search(run: &mut Run<'_>, blocks: u64, progress: &mut dyn FnMut(&str)) -> io:
     let samples = samples(blocks);
     let mut usable: Vec<u64> = Vec::new();
     for block in &samples {
+        run.go_on()?;
         if run.keep(*block) {
             usable.push(*block);
         }
@@ -391,6 +408,7 @@ fn search(run: &mut Run<'_>, blocks: u64, progress: &mut dyn FnMut(&str)) -> io:
 
     progress("write a marker to each sample");
     for block in usable.iter().rev() {
+        run.go_on()?;
         run.write_marker(*block)?;
     }
     run.drive.sync()?;
@@ -398,6 +416,7 @@ fn search(run: &mut Run<'_>, blocks: u64, progress: &mut dyn FnMut(&str)) -> io:
     progress("read each marker back");
     let mut first_bad = None;
     for block in &samples {
+        run.go_on()?;
         let good = usable.contains(block) && run.holds_marker(*block);
         if !good {
             first_bad = Some(*block);
@@ -446,7 +465,7 @@ mod tests {
     const MIB: u64 = 1 << 20;
 
     fn run(drive: &mut Memory) -> Outcome {
-        probe(drive, 0x1234, &mut |_| {}).unwrap()
+        probe(drive, 0x1234, &|| false, &mut |_| {}).unwrap()
     }
 
     #[test]
@@ -661,7 +680,7 @@ mod tests {
             }
         });
         let before = drive.inner.data.clone();
-        let _ = probe(&mut drive, 1, &mut |_| {});
+        let _ = probe(&mut drive, 1, &|| false, &mut |_| {});
         assert!(drive.writes > 0, "the test wrote to the drive");
         assert_eq!(changed(&before, &drive), [0u64; 0]);
     }
@@ -678,7 +697,7 @@ mod tests {
             }
         });
         let before = drive.inner.data.clone();
-        let _ = probe(&mut drive, 1, &mut |_| {});
+        let _ = probe(&mut drive, 1, &|| false, &mut |_| {});
         assert_eq!(changed(&before, &drive), [4 * MIB]);
     }
 
@@ -693,7 +712,7 @@ mod tests {
             }
         });
         let before = drive.inner.data.clone();
-        let _ = probe(&mut drive, 1, &mut |_| {});
+        let _ = probe(&mut drive, 1, &|| false, &mut |_| {});
         let wrong: Vec<usize> = before
             .chunks(512)
             .zip(drive.inner.data.chunks(512))
@@ -717,7 +736,9 @@ mod tests {
             }
         });
         let before = drive.inner.data.clone();
-        let error = probe(&mut drive, 1, &mut |_| {}).unwrap_err().to_string();
+        let error = probe(&mut drive, 1, &|| false, &mut |_| {})
+            .unwrap_err()
+            .to_string();
         let lost = changed(&before, &drive);
         assert_eq!(lost, [8 * MIB - 32 * 1024]);
         assert!(error.contains("the write failed"), "{error}");
@@ -730,8 +751,43 @@ mod tests {
         let mut drive = Faulty::new(8 * MIB);
         drive.no_flush = true;
         let before = drive.inner.data.clone();
-        let error = probe(&mut drive, 1, &mut |_| {}).unwrap_err().to_string();
+        let error = probe(&mut drive, 1, &|| false, &mut |_| {})
+            .unwrap_err()
+            .to_string();
         assert_eq!(changed(&before, &drive), [0u64; 0]);
         assert!(error.contains("did not confirm"), "{error}");
+    }
+
+    #[test]
+    fn a_stop_at_any_step_puts_the_data_back() {
+        // The last block of this size is not on the step, so the test gets
+        // to its search too.
+        let size = 2 * MIB + 5 * BLOCK;
+        for real in [size, MIB + 3 * BLOCK] {
+            let mut stopped = 0;
+            for after in (0..1200).step_by(37) {
+                let mut drive = Memory::fake(real, size, false);
+                let before = drive.data.clone();
+                let asked = std::cell::Cell::new(0);
+                let stop = || {
+                    asked.set(asked.get() + 1);
+                    asked.get() > after
+                };
+                if let Err(failure) = probe(&mut drive, 1, &stop, &mut |_| {}) {
+                    stopped += 1;
+                    assert!(failure.lost.is_empty(), "{failure}");
+                }
+                assert!(drive.data == before, "a stop after {after} steps");
+            }
+            assert!(stopped > 10, "{stopped} runs stopped");
+        }
+    }
+
+    #[test]
+    fn a_stop_before_the_first_marker_writes_nothing() {
+        let mut drive = Faulty::new(8 * MIB);
+        let failure = probe(&mut drive, 1, &|| true, &mut |_| {}).unwrap_err();
+        assert_eq!(drive.writes, 0);
+        assert!(failure.to_string().contains("wrote nothing"), "{failure}");
     }
 }

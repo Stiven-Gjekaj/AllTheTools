@@ -9,9 +9,20 @@
 //! It writes to a few hundred blocks of the drive, and it writes back what was
 //! there before. algo.rs says what the test finds and what it can miss.
 
+use std::io::Write;
+
 use anyhow::Result;
 
 pub mod algo;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as host;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as host;
 
 use crate::rawdev::{self, guard};
 
@@ -45,9 +56,12 @@ pub fn run(args: Args) -> Result<i32> {
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(1);
     let quiet = args.json;
-    let outcome = algo::probe(drive.as_mut(), nonce, &mut |step| {
+    host::guard();
+    let outcome = algo::probe(drive.as_mut(), nonce, &host::stopped, &mut |step| {
         if !quiet {
-            eprintln!("att probe: {step}...");
+            // eprintln! panics when the terminal is closed, and a panic here
+            // loses the copies of the blocks.
+            let _ = writeln!(std::io::stderr(), "att probe: {step}...");
         }
     })?;
     drop(drive);
