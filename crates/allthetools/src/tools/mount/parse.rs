@@ -120,6 +120,26 @@ pub fn udisks_mount(text: &str) -> Option<String> {
     Some(point.trim().trim_end_matches('.').to_owned())
 }
 
+/// A text for a PowerShell string in single quotes. PowerShell also reads the
+/// curly quotes as single quotes, so each one is doubled.
+pub fn quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        out.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The letter of a drive that a person names: `F`, `F:` or `F:\`.
+pub fn letter(target: &str) -> Option<char> {
+    let mut chars = target.trim_end_matches('\\').trim_end_matches(':').chars();
+    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
+    chars.next().is_none().then_some(letter)
+}
+
 /// One volume of a mounted image on Windows, from Get-Volume in JSON.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -241,6 +261,26 @@ mod tests {
             udisks_mount("Mounted /dev/loop3 at /media/me/Ubuntu 24.04 LTS amd64\n").as_deref(),
             Some("/media/me/Ubuntu 24.04 LTS amd64")
         );
+    }
+
+    #[test]
+    fn quote_doubles_each_quote_of_powershell() {
+        assert_eq!(quote(r"C:\My disk.iso"), r"C:\My disk.iso");
+        assert_eq!(quote("it's"), "it''s");
+        assert_eq!(quote("Stiven\u{2019}s"), "Stiven\u{2019}\u{2019}s");
+        for c in ['\u{2018}', '\u{201a}', '\u{201b}'] {
+            assert_eq!(quote(&format!("a{c}b")), format!("a{c}{c}b"));
+        }
+    }
+
+    #[test]
+    fn letter_takes_one_letter_only() {
+        for name in ["F", "F:", "F:\\"] {
+            assert_eq!(letter(name), Some('F'), "{name}");
+        }
+        for name in ["", ":", "5", ";", "*:", "FG:", "\u{e9}:"] {
+            assert_eq!(letter(name), None, "{name}");
+        }
     }
 
     #[test]
