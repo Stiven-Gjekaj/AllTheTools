@@ -4,6 +4,7 @@
 //! The rules come from Burnout:
 //!
 //! - Nothing allows a write to the drive that the system starts from.
+//! - When no drive is known to hold the system, nothing allows a write.
 //! - A drive that the host does not mark as removable needs `--force`.
 //! - The person types the name of the drive, and not one key. A question
 //!   that takes one key is one that people learn to answer without reading.
@@ -22,6 +23,12 @@ pub fn check(target: &Target, force: bool) -> Result<()> {
     if disk.system {
         bail!(
             "{} holds the running system. Nothing allows a write to it",
+            disk.id
+        );
+    }
+    if disk.root_unknown {
+        bail!(
+            "att cannot tell which drive holds the running system, so it does not write to {}",
             disk.id
         );
     }
@@ -104,6 +111,16 @@ mod tests {
     #[test]
     fn the_system_drive_is_refused_even_with_force() {
         assert!(check(&drive(true, true), true).is_err());
+    }
+
+    #[test]
+    fn a_drive_is_refused_when_the_system_drive_is_not_known() {
+        let Target::Drive(mut disk) = drive(false, true) else {
+            unreachable!()
+        };
+        disk.root_unknown = true;
+        let error = check(&Target::Drive(disk), true).unwrap_err().to_string();
+        assert!(error.contains("cannot tell which drive"), "{error}");
     }
 
     #[test]

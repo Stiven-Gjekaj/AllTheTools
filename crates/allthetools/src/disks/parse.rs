@@ -41,6 +41,10 @@ pub struct Disk {
     /// `mount` fields show only the first mount of each device.
     #[serde(skip)]
     pub mounts: Vec<Mounted>,
+    /// The host did not say which drive holds `/`, so this drive can be the
+    /// one, also when `system` is false.
+    #[serde(skip)]
+    pub root_unknown: bool,
 }
 
 /// One mount of a device.
@@ -209,9 +213,14 @@ pub fn unescape(field: &str) -> String {
 /// One line of /proc/self/mountinfo.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinuxMount {
-    /// The device number `major:minor`.
+    /// The device number `major:minor`. A file system that is on no block
+    /// device, or on more than one, has a number that starts with `0:`.
     pub dev: String,
     pub point: String,
+    /// The type of the file system.
+    pub kind: String,
+    /// What the file system says that it comes from, such as `/dev/sda3`.
+    pub source: String,
 }
 
 /// Read the mounts of /proc/self/mountinfo, the oldest first.
@@ -220,20 +229,32 @@ pub fn linux_mounts(mountinfo: &str) -> Vec<LinuxMount> {
         .lines()
         .filter_map(|line| {
             let fields: Vec<&str> = line.split(' ').collect();
+            // A field with one hyphen ends the optional fields. The type and
+            // the source come after it.
+            let end = fields.iter().skip(6).position(|f| *f == "-").map(|n| n + 6);
+            let after = |n: usize| {
+                end.and_then(|end| fields.get(end + n))
+                    .map(|f| unescape(f))
+                    .unwrap_or_default()
+            };
             Some(LinuxMount {
                 dev: (*fields.get(2)?).to_owned(),
                 point: unescape(fields.get(4)?),
+                kind: after(1),
+                source: after(2),
             })
         })
         .collect()
 }
 
-/// The device number of the mount of `/`, from /proc/self/mountinfo.
-pub fn linux_root(mountinfo: &str) -> Option<String> {
-    mountinfo.lines().find_map(|line| {
-        let fields: Vec<&str> = line.split(' ').collect();
-        (fields.get(4) == Some(&"/")).then(|| fields.get(2).map(|d| (*d).to_owned()))?
-    })
+/// The active swap devices and swap files of /proc/swaps.
+pub fn linux_swaps(swaps: &str) -> Vec<String> {
+    swaps
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| name.starts_with('/'))
+        .map(unescape)
+        .collect()
 }
 
 /// Read the file system and its label from a database file of udev,
@@ -251,40 +272,204 @@ pub fn linux_udev(data: &str) -> (Option<String>, Option<String>) {
     (kind, label)
 }
 
-/// Make the list of drives of Linux. `udev` gives the database text of a
-/// device number. `root` is the device number of `/`, and `slaves` gives the
-/// devices under a device mapper, so the drive under an encrypted root is a
-/// system drive too.
-pub fn linux(
-    blocks: &[SysBlock],
-    mountinfo: &str,
-    udev: &dyn Fn(&str) -> Option<String>,
-    slaves: &dyn Fn(&str) -> Vec<String>,
-) -> Vec<Disk> {
-    let mounts = linux_mounts(mountinfo);
-    let root = linux_root(mountinfo);
+/// What the Linux host file gives for the list, next to the block devices.
+pub struct LinuxHost<'a> {
+    /// The text of /proc/self/mountinfo.
+    pub mountinfo: &'a str,
+    /// The text of /proc/swaps.
+    pub swaps: &'a str,
+    /// The database text of udev for a device number.
+    pub udev: &'a dyn Fn(&str) -> Option<String>,
+    /// The devices under a device mapper or a RAID.
+    pub slaves: &'a dyn Fn(&str) -> Vec<String>,
+    /// The name in /sys of a device path, through each link: `dm-0` for
+    /// `/dev/mapper/root`.
+    pub device: &'a dyn Fn(&str) -> Option<String>,
+    /// Each device of the btrfs file system that has this device.
+    pub btrfs: &'a dyn Fn(&str) -> Vec<String>,
+}
 
-    // The names of the block devices that hold `/`, down through any device
-    // mapper.
-    let mut system_names: HashSet<String> = HashSet::new();
-    if let Some(root) = &root {
-        let mut queue: Vec<String> = Vec::new();
+/// The mount points that hold a part of the running system.
+const SYSTEM_POINTS: [&str; 8] = [
+    "/",
+    "/boot",
+    "/boot/efi",
+    "/efi",
+    "/usr",
+    "/var",
+    "/home",
+    "/sysroot",
+];
+
+/// The block devices of Linux, and what lies on them.
+struct LinuxTree<'a> {
+    blocks: &'a [SysBlock],
+    host: &'a LinuxHost<'a>,
+    mounts: Vec<LinuxMount>,
+    /// The name of each drive and partition, by its device number.
+    names: HashMap<String, String>,
+}
+
+impl<'a> LinuxTree<'a> {
+    fn new(blocks: &'a [SysBlock], host: &'a LinuxHost<'a>) -> Self {
+        let mut names = HashMap::new();
         for block in blocks {
-            if block.files.get("dev").map(|d| d.trim()) == Some(root.as_str()) {
-                queue.push(block.name.clone());
-            }
-            for part in &block.partitions {
-                if part.files.get("dev").map(|d| d.trim()) == Some(root.as_str()) {
-                    queue.push(part.name.clone());
+            let parts = block.partitions.iter().map(|p| (&p.name, &p.files));
+            for (name, files) in std::iter::once((&block.name, &block.files)).chain(parts) {
+                if let Some(dev) = files.get("dev") {
+                    names.insert(dev.trim().to_owned(), name.clone());
                 }
             }
         }
-        while let Some(name) = queue.pop() {
-            if system_names.insert(name.clone()) {
-                queue.extend(slaves(&name));
-            }
+        LinuxTree {
+            blocks,
+            host,
+            mounts: linux_mounts(host.mountinfo),
+            names,
         }
     }
+
+    fn known(&self, name: &str) -> bool {
+        self.names.values().any(|n| n == name)
+    }
+
+    /// The devices that hold a mount. It is empty when nothing says which.
+    fn devices(&self, mount: &LinuxMount) -> Vec<String> {
+        if let Some(name) = self.names.get(&mount.dev) {
+            return vec![name.clone()];
+        }
+        match mount.kind.as_str() {
+            // btrfs has a device number of its own, and names one of its
+            // devices as the source.
+            "btrfs" => {
+                let Some(name) = (self.host.device)(&mount.source) else {
+                    return Vec::new();
+                };
+                let mut all = (self.host.btrfs)(&name);
+                all.push(name);
+                all.sort();
+                all.dedup();
+                all.retain(|n| self.known(n));
+                all
+            }
+            // The source of ZFS is a pool. Each member of a pool counts,
+            // because nothing here says which pool has which member.
+            "zfs" => {
+                let mut all: Vec<String> = self
+                    .names
+                    .iter()
+                    .filter(|(dev, _)| {
+                        let data = (self.host.udev)(dev).unwrap_or_default();
+                        linux_udev(&data).0.as_deref() == Some("zfs_member")
+                    })
+                    .map(|(_, name)| name.clone())
+                    .collect();
+                all.sort();
+                all
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The devices that hold a file, from the mount with the longest path
+    /// that starts the path of the file.
+    fn holders(&self, file: &str) -> Vec<String> {
+        let file = std::path::Path::new(file);
+        self.mounts
+            .iter()
+            .filter(|m| file.starts_with(&m.point))
+            .max_by_key(|m| m.point.len())
+            .map(|m| self.devices(m))
+            .unwrap_or_default()
+    }
+
+    /// Each device under these devices, and these devices too. The second
+    /// value is false when the way down stops before a real device.
+    fn down(&self, names: Vec<String>) -> (HashSet<String>, bool) {
+        let mut seen = HashSet::new();
+        let mut complete = !names.is_empty();
+        let mut queue = names;
+        while let Some(name) = queue.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let block = self
+                .blocks
+                .iter()
+                .find(|b| b.name == name || b.partitions.iter().any(|p| p.name == name));
+            let mut under = (self.host.slaves)(&name);
+            // A partition of a virtual device lies on that device.
+            if let Some(block) = block
+                && block.name != name
+                && linux_virtual(&block.link)
+            {
+                under.push(block.name.clone());
+            }
+            if let Some(file) = block.and_then(|b| b.files.get("loop/backing_file")) {
+                under.extend(self.holders(file.trim_end_matches('\n')));
+            }
+            if under.is_empty() && block.is_none_or(|b| linux_virtual(&b.link)) {
+                complete = false;
+            }
+            queue.extend(under);
+        }
+        // A loop device whose file seems to lie on itself has no end.
+        let real = self.blocks.iter().any(|b| {
+            !linux_virtual(&b.link)
+                && (seen.contains(&b.name) || b.partitions.iter().any(|p| seen.contains(&p.name)))
+        });
+        (seen, complete && real)
+    }
+
+    /// The devices of the running system. The second value is false when the
+    /// drive of `/` is not known.
+    fn system(&self) -> (HashSet<String>, bool) {
+        // A later mount hides an earlier one at the same point.
+        let last = |point: &str| self.mounts.iter().rev().find(|m| m.point == point);
+        let mut root = last("/");
+        // An image-based system has an overlay as `/`, and the real root at
+        // /sysroot.
+        if root.is_some_and(|m| m.kind == "overlay" && self.devices(m).is_empty()) {
+            root = last("/sysroot");
+        }
+        let (mut all, known) = self.down(root.map(|m| self.devices(m)).unwrap_or_default());
+        for mount in &self.mounts {
+            if SYSTEM_POINTS.contains(&mount.point.as_str()) {
+                all.extend(self.down(self.devices(mount)).0);
+            }
+        }
+        for swap in linux_swaps(self.host.swaps) {
+            let device = (self.host.device)(&swap).filter(|name| self.known(name));
+            let names = device.map_or_else(|| self.holders(&swap), |name| vec![name]);
+            all.extend(self.down(names).0);
+        }
+        (all, known)
+    }
+}
+
+/// True for a device that the kernel made, such as a loop device.
+fn linux_virtual(link: &str) -> bool {
+    link.contains("/virtual/")
+}
+
+/// Make the list of drives of Linux.
+///
+/// A drive holds the system when `/`, another mount of the system, or a swap
+/// is on it, down through each device mapper and loop device. When the drive
+/// of `/` is not known, each drive with a mount counts as a system drive, and
+/// each drive says that the root is not known.
+pub fn linux(blocks: &[SysBlock], host: &LinuxHost<'_>) -> Vec<Disk> {
+    let tree = LinuxTree::new(blocks, host);
+    let (system_names, root_known) = tree.system();
+    let udev = host.udev;
+    let mounts: Vec<(Vec<String>, &str)> = tree
+        .mounts
+        .iter()
+        // A mount of ZFS names no device, so nothing can unmount a device
+        // for it.
+        .filter(|m| m.kind != "zfs")
+        .map(|m| (tree.devices(m), m.point.as_str()))
+        .collect();
 
     let mut out = Vec::new();
     for block in blocks {
@@ -301,22 +486,14 @@ pub fn linux(
             (_, Some(model)) => Some(model),
             (vendor, None) => vendor,
         };
-        // The devices of the drive: the drive itself, and each partition.
-        let mut devices = vec![(
-            get("dev").unwrap_or_default().to_owned(),
-            format!("/dev/{}", block.name),
-        )];
-        devices.extend(block.partitions.iter().map(|part| {
-            let dev = part.files.get("dev").map(|d| d.trim().to_owned());
-            (dev.unwrap_or_default(), format!("/dev/{}", part.name))
-        }));
+        let own =
+            |name: &String| *name == block.name || block.partitions.iter().any(|p| p.name == *name);
         let mounted: Vec<Mounted> = mounts
             .iter()
-            .filter_map(|m| {
-                let (_, device) = devices.iter().find(|(dev, _)| *dev == m.dev)?;
+            .filter_map(|(names, point)| {
                 Some(Mounted {
-                    device: device.clone(),
-                    point: m.point.clone(),
+                    device: format!("/dev/{}", names.iter().find(|n| own(n))?),
+                    point: (*point).to_owned(),
                 })
             })
             .collect();
@@ -326,7 +503,7 @@ pub fn linux(
                 .find(|m| m.device == path)
                 .map(|m| m.point.clone())
         };
-        let (filesystem, label) = udev(&devices[0].0)
+        let (filesystem, label) = udev(get("dev").unwrap_or_default())
             .map(|d| linux_udev(&d))
             .unwrap_or_default();
         let partitions: Vec<Partition> = block
@@ -354,11 +531,9 @@ pub fn linux(
                 }
             })
             .collect();
-        let system = system_names.contains(&block.name)
-            || block
-                .partitions
-                .iter()
-                .any(|p| system_names.contains(&p.name));
+        let is_virtual = linux_virtual(&block.link);
+        let system =
+            system_names.iter().any(own) || (!root_known && !is_virtual && !mounted.is_empty());
         let bus = linux_bus(&block.link);
         out.push(Disk {
             id: block.name.clone(),
@@ -370,13 +545,14 @@ pub fn linux(
             removable: get("removable") == Some("1") || bus.as_deref() == Some("USB"),
             system,
             read_only: get("ro") == Some("1"),
-            virtual_disk: block.link.contains("/virtual/"),
+            virtual_disk: is_virtual,
             bus,
             filesystem,
             label,
             mount: first_mount(&format!("/dev/{}", block.name)),
             partitions,
             mounts: mounted,
+            root_unknown: !root_known,
         });
     }
     out.sort_by(|a, b| natural_cmp(&a.id, &b.id));
@@ -569,6 +745,12 @@ pub fn mac(list: &[MacWhole], infos: &HashMap<String, MacInfo>, root: &MacInfo) 
         }
     }
 
+    // The drive under `/` is known when a disk of the list that is not a
+    // container is a part of the system.
+    let root_known = list
+        .iter()
+        .any(|w| w.stores.is_empty() && system.contains(&w.id));
+
     list.iter()
         .map(|whole| {
             let info = infos.get(&whole.id).cloned().unwrap_or_default();
@@ -591,6 +773,7 @@ pub fn mac(list: &[MacWhole], infos: &HashMap<String, MacInfo>, root: &MacInfo) 
                 bus,
                 partitions: whole.partitions.clone(),
                 id: whole.id.clone(),
+                root_unknown: !root_known,
                 ..Disk::default()
             }
         })
@@ -740,6 +923,10 @@ pub fn windows(json: &str) -> Result<Vec<Disk>> {
             }
         })
         .collect();
+    let root_known = out.iter().any(|d| d.system);
+    for disk in &mut out {
+        disk.root_unknown = !root_known;
+    }
     out.sort_by_key(|d| d.id.parse::<u32>().unwrap_or(u32::MAX));
     Ok(out)
 }
@@ -763,6 +950,207 @@ mod tests {
 45 29 8:17 / /media/me/MY\\040STICK rw,nosuid shared:2 - vfat /dev/sdb1 rw
 22 29 0:21 / /proc rw shared:3 - proc proc rw
 ";
+
+    // A host with a mount table and nothing else. A test replaces what it
+    // needs.
+    fn host(mountinfo: &str) -> LinuxHost<'_> {
+        LinuxHost {
+            mountinfo,
+            swaps: "",
+            udev: &|_| None,
+            slaves: &|_| Vec::new(),
+            device: &|path| path.strip_prefix("/dev/").map(str::to_owned),
+            btrfs: &|_| Vec::new(),
+        }
+    }
+
+    // A real drive with one partition, `<name>1`.
+    fn drive(name: &str, dev: &str, part_dev: &str) -> SysBlock {
+        SysBlock {
+            name: name.into(),
+            link: format!("../devices/pci0/ata1/host0/target0:0:0/0:0:0:0/block/{name}"),
+            files: files(&[("size", "1000000"), ("dev", dev)]),
+            partitions: vec![SysPartition {
+                name: format!("{name}1"),
+                files: files(&[("size", "99999"), ("dev", part_dev)]),
+            }],
+        }
+    }
+
+    fn virtual_block(name: &str, dev: &str, extra: &[(&str, &str)]) -> SysBlock {
+        let mut all = files(&[("size", "1000000"), ("dev", dev)]);
+        all.extend(files(extra));
+        SysBlock {
+            name: name.into(),
+            link: format!("../devices/virtual/block/{name}"),
+            files: all,
+            partitions: vec![],
+        }
+    }
+
+    fn system_ids(disks: &[Disk]) -> Vec<&str> {
+        disks
+            .iter()
+            .filter(|d| d.system)
+            .map(|d| d.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_btrfs_root_marks_each_of_its_drives_as_system() {
+        let blocks = [
+            drive("sda", "8:0", "8:1"),
+            drive("sdb", "8:16", "8:17"),
+            drive("sdc", "8:32", "8:33"),
+        ];
+        let info = "\
+29 1 0:26 /root / rw,relatime shared:1 - btrfs /dev/sda1 rw,seclabel,subvol=/root
+50 29 0:40 / /media/me/DATA rw shared:9 - btrfs /dev/sdc1 rw
+";
+        let disks = linux(
+            &blocks,
+            &LinuxHost {
+                btrfs: &|name| match name {
+                    "sda1" => vec!["sda1".to_owned(), "sdb1".to_owned()],
+                    other => vec![other.to_owned()],
+                },
+                ..host(info)
+            },
+        );
+        assert_eq!(system_ids(&disks), ["sda", "sdb"]);
+        assert!(!disks[2].root_unknown);
+        assert_eq!(
+            disks[2].partitions[0].mount.as_deref(),
+            Some("/media/me/DATA")
+        );
+    }
+
+    #[test]
+    fn a_btrfs_root_on_a_device_mapper_marks_the_drive_under_it() {
+        let blocks = [
+            drive("sda", "8:0", "8:1"),
+            virtual_block("dm-0", "253:0", &[]),
+        ];
+        let disks = linux(
+            &blocks,
+            &LinuxHost {
+                device: &|path| (path == "/dev/mapper/luks-1").then(|| "dm-0".to_owned()),
+                slaves: &|name| match name {
+                    "dm-0" => vec!["sda1".to_owned()],
+                    _ => Vec::new(),
+                },
+                ..host("29 1 0:26 /root / rw - btrfs /dev/mapper/luks-1 rw\n")
+            },
+        );
+        assert_eq!(system_ids(&disks), ["dm-0", "sda"]);
+        assert!(!disks[0].root_unknown);
+    }
+
+    #[test]
+    fn a_zfs_root_marks_each_member_of_a_pool_as_system() {
+        let blocks = [drive("sda", "8:0", "8:1"), drive("sdb", "8:16", "8:17")];
+        let disks = linux(
+            &blocks,
+            &LinuxHost {
+                udev: &|dev| (dev == "8:1").then(|| "E:ID_FS_TYPE=zfs_member\n".to_owned()),
+                ..host("29 1 0:26 / / rw - zfs rpool/ROOT/ubuntu rw\n")
+            },
+        );
+        assert_eq!(system_ids(&disks), ["sda"]);
+        assert!(!disks[1].root_unknown);
+    }
+
+    #[test]
+    fn a_root_that_names_no_drive_makes_each_drive_unsure() {
+        let blocks = [drive("sda", "8:0", "8:1"), drive("sdb", "8:16", "8:17")];
+        for info in [
+            "",
+            "29 1 0:26 / / rw - overlay overlay rw\n",
+            "29 1 0:26 / / rw - overlay /dev/sdb1 rw\n",
+            "29 1 0:26 / / rw - nfs4 server:/root rw\n",
+            "29 1 0:26 / / rw - zfs rpool/ROOT rw\n",
+            "29 1 0:26 / / rw - btrfs /dev/root rw\n",
+            "29 1 0:26 / / rw",
+        ] {
+            let disks = linux(&blocks, &host(info));
+            assert!(disks.iter().all(|d| d.root_unknown), "{info}");
+        }
+        // The medium of a live system is mounted, and the list marks it.
+        let info = "\
+29 1 0:26 / / rw - overlay overlay rw
+30 29 8:17 / /cdrom ro - iso9660 /dev/sdb1 ro
+";
+        let disks = linux(&blocks, &host(info));
+        assert_eq!(system_ids(&disks), ["sdb"]);
+        assert!(disks[0].root_unknown);
+    }
+
+    #[test]
+    fn an_overlay_root_with_a_sysroot_has_a_known_drive() {
+        let blocks = [drive("sda", "8:0", "8:1"), drive("sdb", "8:16", "8:17")];
+        let info = "\
+29 1 0:26 / / ro - overlay composefs ro
+30 29 8:1 / /sysroot ro - xfs /dev/sda1 rw
+";
+        let disks = linux(&blocks, &host(info));
+        assert_eq!(system_ids(&disks), ["sda"]);
+        assert!(!disks[1].root_unknown);
+    }
+
+    #[test]
+    fn the_last_mount_at_the_root_is_the_root() {
+        let blocks = [drive("sda", "8:0", "8:1")];
+        let info = "1 1 0:2 / / rw - rootfs rootfs rw\n29 1 8:1 / / rw - ext4 /dev/sda1 rw\n";
+        let disks = linux(&blocks, &host(info));
+        assert!(disks[0].system && !disks[0].root_unknown);
+    }
+
+    #[test]
+    fn a_root_on_a_loop_device_marks_the_drive_of_the_file() {
+        let blocks = [
+            drive("sda", "8:0", "8:1"),
+            virtual_block("loop0", "7:0", &[("loop/backing_file", "/host/root.img")]),
+        ];
+        let info =
+            "29 1 7:0 / / rw - ext4 /dev/loop0 rw\n30 29 8:1 / /host rw - ntfs3 /dev/sda1 rw\n";
+        let disks = linux(&blocks, &host(info));
+        assert_eq!(system_ids(&disks), ["loop0", "sda"]);
+        assert!(!disks[1].root_unknown);
+
+        // With no mount for the file, the way down has no end.
+        let disks = linux(&blocks, &host("29 1 7:0 / / rw - ext4 /dev/loop0 rw\n"));
+        assert!(disks.iter().all(|d| d.root_unknown));
+    }
+
+    #[test]
+    fn the_other_mounts_of_the_system_and_a_swap_are_system_too() {
+        let blocks = [
+            drive("sda", "8:0", "8:1"),
+            drive("sdb", "8:16", "8:17"),
+            drive("sdc", "8:32", "8:33"),
+            drive("sdd", "8:48", "8:49"),
+            drive("sde", "8:64", "8:65"),
+        ];
+        let info = "\
+29 1 8:1 / / rw - ext4 /dev/sda1 rw
+30 29 8:17 / /boot/efi rw - vfat /dev/sdb1 rw
+31 29 8:49 / /srv/big\\040disk rw - ext4 /dev/sdd1 rw
+32 29 8:65 / /media/me/STICK rw - vfat /dev/sde1 rw
+";
+        let swaps = "\
+Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
+/dev/sdc1                               partition\t8388604\t\t0\t\t-2
+/srv/big\\040disk/swapfile                file\t\t8388604\t\t0\t\t-3
+";
+        let disks = linux(
+            &blocks,
+            &LinuxHost {
+                swaps,
+                ..host(info)
+            },
+        );
+        assert_eq!(system_ids(&disks), ["sda", "sdb", "sdc", "sdd"]);
+    }
 
     fn blocks() -> Vec<SysBlock> {
         vec![
@@ -821,7 +1209,14 @@ mod tests {
             "dm-0" => vec!["nvme0n1p2".to_owned()],
             _ => Vec::new(),
         };
-        let disks = linux(&blocks(), MOUNTINFO, &udev, &slaves);
+        let disks = linux(
+            &blocks(),
+            &LinuxHost {
+                udev: &udev,
+                slaves: &slaves,
+                ..host(MOUNTINFO)
+            },
+        );
         let ids: Vec<&str> = disks.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -885,7 +1280,13 @@ mod tests {
         let udev = |dev: &str| {
             (dev == "8:32").then(|| "E:ID_FS_TYPE=vfat\nE:ID_FS_LABEL=STICK\n".to_owned())
         };
-        let disks = linux(&[block], info, &udev, &|_| Vec::new());
+        let disks = linux(
+            &[block],
+            &LinuxHost {
+                udev: &udev,
+                ..host(info)
+            },
+        );
         assert_eq!(disks[0].filesystem.as_deref(), Some("vfat"));
         assert_eq!(disks[0].label.as_deref(), Some("STICK"));
         assert_eq!(disks[0].mount.as_deref(), Some("/media/me/STICK"));
@@ -1020,6 +1421,13 @@ mod tests {
         assert_eq!(stick.partitions[0].mount.as_deref(), Some("/Volumes/STICK"));
         assert_eq!(disks[1].partitions[0].mount.as_deref(), Some("/"));
         assert!(!disks[3].system);
+        assert!(disks.iter().all(|d| !d.root_unknown));
+
+        let disks = mac(&list, &infos, &MacInfo::default());
+        assert!(
+            disks.iter().all(|d| d.root_unknown),
+            "a root with no disk makes each disk unsure"
+        );
     }
 
     // Captured with `diskutil info -plist /` on the same MacBook, and cut
@@ -1130,6 +1538,13 @@ mod tests {
         {"DriveLetter":"E","FileSystem":"exFAT","FileSystemLabel":"STICK"}
       ]
     }"#;
+
+    #[test]
+    fn windows_with_no_system_disk_makes_each_disk_unsure() {
+        assert!(windows(WINDOWS).unwrap().iter().all(|d| !d.root_unknown));
+        let json = r#"{"disks":[{"Number":1,"Size":61530439680,"BusType":7}]}"#;
+        assert!(windows(json).unwrap()[0].root_unknown);
+    }
 
     #[test]
     fn windows_joins_disks_partitions_and_volumes() {

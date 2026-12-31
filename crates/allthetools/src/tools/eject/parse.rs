@@ -26,6 +26,12 @@ pub fn plan(disk: &Disk) -> Result<Plan> {
             disk.id
         );
     }
+    if disk.root_unknown {
+        bail!(
+            "att cannot tell which drive holds the running system, so it does not eject {}",
+            disk.id
+        );
+    }
     if disk.virtual_disk && !disk.removable {
         bail!(
             "{} is a virtual drive. Use att mount --detach to detach a disk image",
@@ -131,6 +137,14 @@ mod tests {
         disk.system = true;
         let error = plan(&disk).unwrap_err().to_string();
         assert!(error.contains("running system"), "{error}");
+    }
+
+    #[test]
+    fn a_drive_is_refused_when_the_system_drive_is_not_known() {
+        let mut disk = stick();
+        disk.root_unknown = true;
+        let error = plan(&disk).unwrap_err().to_string();
+        assert!(error.contains("cannot tell which drive"), "{error}");
     }
 
     #[test]
