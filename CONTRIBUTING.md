@@ -4,6 +4,9 @@
 
 # Contributing to AllTheTools
 
+Read the [rules of the ZeroWarnings organization](https://github.com/ZeroWarnings/.github/blob/main/CONTRIBUTING.md) first.
+They apply to this repository too.
+
 Thanks for your interest in AllTheTools.
 AllTheTools is one command, `att`, that gives the same small tools on Windows,
 on macOS, and on Linux.
