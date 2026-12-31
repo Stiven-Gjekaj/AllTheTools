@@ -165,3 +165,9 @@ fn whoport_gives_a_name_that_is_not_ascii_with_no_locale() {
     let list: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON");
     assert_eq!(list[0]["process"], "srv \u{e9}");
 }
+
+#[test]
+fn timeout_takes_a_time_that_the_clock_cannot_hold() {
+    let out = att(&["timeout", "18000000000000000000", ATT, "--version"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+}

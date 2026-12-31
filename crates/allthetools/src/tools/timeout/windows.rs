@@ -7,7 +7,7 @@
 use std::ffi::OsString;
 use std::os::windows::io::AsRawHandle;
 use std::process::{Child, Command, ExitStatus};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
@@ -70,16 +70,15 @@ pub fn run(plan: &Plan, program: &OsString, rest: &[OsString]) -> Result<Outcome
 }
 
 fn wait_for(child: &mut Child, time: Duration) -> Result<Option<ExitStatus>, Failure> {
-    let end = Instant::now() + time;
+    let end = crate::time::end_of(time);
     loop {
         if let Some(status) = child.try_wait().map_err(|e| Failure::Other(e.into()))? {
             return Ok(Some(status));
         }
-        let now = Instant::now();
-        if now >= end {
+        if crate::time::passed(end) {
             return Ok(None);
         }
-        std::thread::sleep(POLL.min(end - now));
+        std::thread::sleep(POLL);
     }
 }
 

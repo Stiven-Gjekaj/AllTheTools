@@ -129,6 +129,6 @@ pub fn run(args: Args) -> Result<i32> {
         }
         before = Some(result.text);
         shown = lines;
-        std::thread::sleep(interval);
+        crate::time::pause(interval);
     }
 }

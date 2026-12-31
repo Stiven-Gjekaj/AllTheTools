@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 
@@ -84,14 +84,14 @@ pub fn run(args: Args) -> Result<i32> {
             status.code().unwrap_or(1)
         }
         Until::Process { pid, limit } => {
-            let end = limit.map(|l| Instant::now() + l);
-            while host::alive(pid) && end.is_none_or(|end| Instant::now() < end) {
+            let end = limit.and_then(crate::time::end_of);
+            while host::alive(pid) && !crate::time::passed(end) {
                 std::thread::sleep(POLL);
             }
             0
         }
         Until::Time(limit) => {
-            std::thread::sleep(limit);
+            crate::time::pause(limit);
             0
         }
         Until::Stopped => loop {

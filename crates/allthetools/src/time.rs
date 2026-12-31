@@ -1,8 +1,9 @@
-//! Read a time that a person types.
+//! Read a time that a person types, and wait for it.
 //!
-//! This module makes no system call, so its tests run on every host.
+//! This module uses the standard library only, so its tests run on every
+//! host.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 
@@ -36,6 +37,28 @@ pub fn duration(text: &str) -> Result<Duration> {
     match Duration::try_from_secs_f64(value * scale) {
         Ok(time) => Ok(time),
         Err(_) => bail!("`{text}` is too long a time"),
+    }
+}
+
+/// The end of a time that starts now. `None` means that the clock of the
+/// host cannot hold it, so the time has no end.
+pub fn end_of(time: Duration) -> Option<Instant> {
+    Instant::now().checked_add(time)
+}
+
+/// True when the end is in the past.
+pub fn passed(end: Option<Instant>) -> bool {
+    end.is_some_and(|end| Instant::now() >= end)
+}
+
+/// Sleep for a time of any length. The sleep of a host can refuse a time of
+/// many years, so this sleeps in parts.
+pub fn pause(time: Duration) {
+    const PART: Duration = Duration::from_secs(3600);
+    let end = end_of(time);
+    while !passed(end) {
+        let left = end.map_or(PART, |end| end.saturating_duration_since(Instant::now()));
+        std::thread::sleep(left.min(PART));
     }
 }
 
@@ -78,5 +101,19 @@ mod tests {
         ] {
             assert!(duration(bad).is_err(), "{bad} was accepted");
         }
+    }
+
+    #[test]
+    fn a_time_past_the_clock_has_no_end() {
+        assert_eq!(end_of(Duration::MAX), None);
+        assert!(!passed(end_of(Duration::MAX)));
+        assert!(passed(end_of(Duration::ZERO)));
+    }
+
+    #[test]
+    fn a_pause_takes_its_time() {
+        let start = Instant::now();
+        pause(Duration::from_millis(20));
+        assert!(start.elapsed() >= Duration::from_millis(20));
     }
 }
