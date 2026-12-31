@@ -288,7 +288,8 @@ pub fn macos(plist: &[u8]) -> Result<Vec<Battery>> {
 }
 
 /// The JSON that the PowerShell script of the Windows host writes: one list
-/// for each WMI class, in the same order of batteries.
+/// for each WMI class. A class can miss a battery, so the rows of one battery
+/// have the same InstanceName, and not the same position.
 #[derive(Debug, Default, Deserialize)]
 pub struct WindowsReport {
     #[serde(default, rename = "static")]
@@ -306,6 +307,7 @@ pub struct WindowsReport {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct StaticData {
+    pub instance_name: Option<String>,
     pub designed_capacity: Option<u64>,
     pub device_name: Option<String>,
     pub manufacture_name: Option<String>,
@@ -315,18 +317,21 @@ pub struct StaticData {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct FullCharged {
+    pub instance_name: Option<String>,
     pub full_charged_capacity: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct CycleCount {
+    pub instance_name: Option<String>,
     pub cycle_count: Option<u32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Status {
+    pub instance_name: Option<String>,
     pub remaining_capacity: Option<u64>,
     pub charging: Option<bool>,
     pub discharging: Option<bool>,
@@ -342,18 +347,63 @@ pub struct Win32Battery {
     pub name: Option<String>,
 }
 
+/// A row of a WMI class that names its battery.
+trait Row {
+    fn instance(&self) -> Option<&str>;
+}
+
+macro_rules! rows {
+    ($($row:ty),*) => {
+        $(impl Row for $row {
+            fn instance(&self) -> Option<&str> {
+                self.instance_name.as_deref()
+            }
+        })*
+    };
+}
+rows!(StaticData, FullCharged, CycleCount, Status);
+
+/// The key of each row: its InstanceName, or its position when it has none.
+fn keys<R: Row>(rows: &[R]) -> impl Iterator<Item = String> {
+    rows.iter()
+        .enumerate()
+        .map(|(i, row)| row.instance().map_or(format!("#{i}"), str::to_owned))
+}
+
+fn row<'a, R: Row>(rows: &'a [R], key: &str) -> Option<&'a R> {
+    keys(rows).position(|k| k == key).map(|i| &rows[i])
+}
+
 /// Read the batteries from the JSON of the Windows host. WMI gives the
 /// capacities in mWh and the voltage in mV.
 pub fn windows(json: &str) -> Result<Vec<Battery>> {
     let report: WindowsReport =
         serde_json::from_str(json).context("PowerShell gave JSON that is not a battery report")?;
-    let count = report.win32.len().max(report.static_data.len());
+    let mut batteries: Vec<String> = Vec::new();
+    for key in keys(&report.static_data)
+        .chain(keys(&report.status))
+        .chain(keys(&report.full))
+        .chain(keys(&report.cycles))
+    {
+        if !batteries.contains(&key) {
+            batteries.push(key);
+        }
+    }
+    // A computer can give its battery through Win32_Battery only.
+    if batteries.is_empty() {
+        batteries = (0..report.win32.len()).map(|i| format!("#{i}")).collect();
+    }
     let mut out = Vec::new();
-    for i in 0..count {
-        let fixed = report.static_data.get(i);
-        let status = report.status.get(i);
-        let win32 = report.win32.get(i);
-        let full = report.full.get(i).and_then(|f| f.full_charged_capacity);
+    for (i, key) in batteries.iter().enumerate() {
+        let fixed = row(&report.static_data, key);
+        let status = row(&report.status, key);
+        // Win32_Battery has no InstanceName. Its rows have the same order,
+        // which says something only when no row is missing.
+        let win32 = report
+            .win32
+            .get(i)
+            .filter(|_| report.win32.len() == batteries.len());
+        let full = row(&report.full, key).and_then(|f| f.full_charged_capacity);
         let flag = |f: fn(&Status) -> Option<bool>| status.and_then(f) == Some(true);
         let state = if flag(|s| s.charging) {
             State::Charging
@@ -390,9 +440,7 @@ pub fn windows(json: &str) -> Result<Vec<Battery>> {
             unit: Unit::MilliwattHours,
             design_capacity: fixed.and_then(|f| f.designed_capacity).filter(|c| *c > 0),
             full_capacity: full.filter(|c| *c > 0),
-            cycles: report
-                .cycles
-                .get(i)
+            cycles: row(&report.cycles, key)
                 .and_then(|c| c.cycle_count)
                 .filter(|c| *c > 0),
             design_cycles: None,
@@ -576,5 +624,30 @@ mod tests {
             State::NotCharging
         );
         assert_eq!(state(r#"{"FullChargedCapacity":20000}"#), State::Full);
+    }
+
+    #[test]
+    fn windows_joins_two_batteries_by_their_names() {
+        // The first battery gives no full charge and no count of cycles.
+        let json = r#"{"static":[{"InstanceName":"A","DesignedCapacity":50000},{"InstanceName":"B","DesignedCapacity":30000}],
+            "full":[{"InstanceName":"B","FullChargedCapacity":27000}],
+            "cycles":[{"InstanceName":"B","CycleCount":12}],
+            "status":[{"InstanceName":"B","RemainingCapacity":13500,"Discharging":true},{"InstanceName":"A","Charging":true}],
+            "win32":[{"EstimatedChargeRemaining":80}]}"#;
+        let batteries = windows(json).unwrap();
+        assert_eq!(batteries.len(), 2);
+        let (a, b) = (&batteries[0], &batteries[1]);
+        assert_eq!((a.full_capacity, a.cycles), (None, None));
+        assert_eq!((a.state, a.percent), (State::Charging, None));
+        assert_eq!((b.full_capacity, b.cycles), (Some(27000), Some(12)));
+        assert_eq!((b.state, b.percent), (State::Discharging, Some(50.0)));
+    }
+
+    #[test]
+    fn windows_reads_a_battery_that_only_win32_battery_gives() {
+        let json = r#"{"win32":[{"EstimatedChargeRemaining":80,"Name":"Virtual"}]}"#;
+        let batteries = windows(json).unwrap();
+        assert_eq!(batteries.len(), 1);
+        assert_eq!(batteries[0].percent, Some(80.0));
     }
 }
