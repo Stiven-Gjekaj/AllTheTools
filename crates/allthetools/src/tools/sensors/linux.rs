@@ -15,7 +15,13 @@ pub fn read() -> Result<Vec<Reading>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e).context("could not read /sys/class/hwmon"),
     };
-    for entry in entries.flatten() {
+    // The host gives the directories in no order.
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by(|a, b| {
+        let name = |e: &std::fs::DirEntry| e.file_name().to_string_lossy().into_owned();
+        parse::natural(&name(a), &name(b))
+    });
+    for entry in entries {
         let mut files = Hwmon::new();
         let Ok(inside) = std::fs::read_dir(entry.path()) else {
             continue;

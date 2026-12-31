@@ -90,7 +90,10 @@ pub fn linux(chips: &[Hwmon]) -> Vec<Reading> {
             .get("name")
             .map(|n| n.trim().to_owned())
             .unwrap_or_else(|| "hwmon".to_owned());
-        for (name, value) in files {
+        let mut names: Vec<&String> = files.keys().collect();
+        names.sort_by(|a, b| natural(a, b));
+        for name in names {
+            let value = &files[name];
             let Some(base) = name.strip_suffix("_input") else {
                 continue;
             };
@@ -406,5 +409,17 @@ mod tests {
         let values: Vec<f64> = readings.iter().map(|r| r.value).collect();
         assert_eq!(values, [-11.9, 0.0, -25.0]);
         assert!(readings.iter().all(|r| r.high.is_none()));
+    }
+
+    #[test]
+    fn linux_puts_the_sensors_in_the_order_of_their_numbers() {
+        let readings = linux(&[hwmon(&[
+            ("temp10_input", "30000"),
+            ("temp2_input", "30000"),
+            ("temp1_input", "30000"),
+            ("fan1_input", "900"),
+        ])]);
+        let labels: Vec<&str> = readings.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["fan1", "temp1", "temp2", "temp10"]);
     }
 }
