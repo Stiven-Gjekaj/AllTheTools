@@ -81,6 +81,21 @@ pub fn mark(before: &[String], now: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The full text of one frame: the control sequences that clear the screen,
+/// the title with an empty line, and the lines.
+///
+/// No line feed comes after the last line. On a full screen it would move
+/// the first line out of the terminal.
+pub fn frame(title: Option<&str>, lines: &[String]) -> String {
+    let mut out = String::from("\x1b[H\x1b[2J");
+    if let Some(title) = title {
+        out.push_str(title);
+        out.push_str("\n\n");
+    }
+    out.push_str(&lines.join("\n"));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +115,14 @@ mod tests {
     fn fit_cuts_long_lines_and_extra_rows() {
         let lines = fit("abcdef\nxy\nthird\n", 2, 4);
         assert_eq!(lines, ["abcd", "xy"]);
+    }
+
+    #[test]
+    fn a_full_frame_does_not_scroll_the_terminal() {
+        let feeds = |text: &str| text.matches('\n').count();
+        let lines = fit("1\n2\n3\n4\n5\n6\n7\n", 4, 20);
+        assert_eq!(feeds(&frame(Some("title"), &lines)), 5, "6 rows");
+        assert_eq!(feeds(&frame(None, &lines)), 3, "4 rows");
     }
 
     #[test]

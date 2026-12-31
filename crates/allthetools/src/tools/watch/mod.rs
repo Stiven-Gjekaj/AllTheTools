@@ -104,28 +104,28 @@ pub fn run(args: Args) -> Result<i32> {
         } else {
             lines.clone()
         };
-        // Move to the top left, and clear the screen.
-        let mut frame = String::from("\x1b[H\x1b[2J");
-        if !args.no_title {
-            let title: String = screen::title(interval, &command, result.code)
+        let title: Option<String> = (!args.no_title).then(|| {
+            screen::title(interval, &command, result.code)
                 .chars()
                 .take(cols)
-                .collect();
-            frame.push_str(&format!("{title}\n\n"));
-        }
-        for line in &marked {
-            frame.push_str(line);
-            frame.push('\n');
-        }
+                .collect()
+        });
+        let frame = screen::frame(title.as_deref(), &marked);
         crate::out::bytes(frame.as_bytes());
         if crate::out::closed() {
             return Ok(0);
         }
 
         if args.error_exit && result.code != Some(0) {
+            // The last frame ends with no line feed, and the prompt of the
+            // shell needs one.
+            println!();
             return Ok(result.code.unwrap_or(1));
         }
         if args.change_exit && before.as_ref().is_some_and(|b| *b != result.text) {
+            // The last frame ends with no line feed, and the prompt of the
+            // shell needs one.
+            println!();
             return Ok(0);
         }
         before = Some(result.text);
