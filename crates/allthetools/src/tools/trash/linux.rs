@@ -57,6 +57,26 @@ fn make_dirs(trash: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Make a folder of the trash at the top of a volume. Other users can write
+/// there, so a folder that exists must be a real folder of this user, as the
+/// file managers check it too.
+fn own_dir(path: &Path, uid: u32) -> Result<()> {
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            return Err(e).with_context(|| format!("could not make {}", path.display()));
+        }
+        _ => {}
+    }
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_dir() || meta.uid() != uid {
+        bail!(
+            "{} is not a folder of this user, so att does not use it as the trash",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 fn now() -> Stamp {
     // SAFETY: localtime_r writes one tm into a variable of that type, and
     // tm holds only numbers and a pointer that the call sets.
@@ -96,6 +116,7 @@ pub fn trash(path: &Path) -> Result<()> {
     let dev = fs::symlink_metadata(path)?.dev();
     let home = home_trash()?;
     let (trash, recorded) = if device(&home) == Some(dev) {
+        make_dirs(&home)?;
         (home, path.to_path_buf())
     } else {
         // SAFETY: getuid has no argument and cannot fail.
@@ -103,9 +124,12 @@ pub fn trash(path: &Path) -> Result<()> {
         let uid = unsafe { libc::getuid() };
         let top = top(path, dev);
         let recorded = path.strip_prefix(&top).unwrap_or(path).to_path_buf();
-        (top.join(format!(".Trash-{uid}")), recorded)
+        let trash = top.join(format!(".Trash-{uid}"));
+        for folder in [trash.clone(), trash.join("files"), trash.join("info")] {
+            own_dir(&folder, uid)?;
+        }
+        (trash, recorded)
     };
-    make_dirs(&trash)?;
     // The path has no link in it, so the trash must have none too.
     if path.starts_with(trash.canonicalize()?) {
         bail!("it is in the trash already");
