@@ -48,14 +48,26 @@ pub fn info(path: &[u8], when: Stamp) -> String {
 /// The name of an entry in the trash. The first try is the name of the
 /// file. Each next try puts a number before the extension, as `gio trash`
 /// does: `notes.txt`, `notes.2.txt`, `notes.3.txt`.
+///
+/// A long name loses characters before the number or the extension, so the
+/// name of the info file is not too long. `Path=` keeps the full name.
 pub fn candidate(name: &str, attempt: u32) -> String {
-    if attempt <= 1 {
-        return name.to_owned();
+    // A name has at most 255 bytes, and `.trashinfo` takes 10 of them.
+    const LIMIT: usize = 245;
+    let number = match attempt {
+        0 | 1 => String::new(),
+        n => format!(".{n}"),
+    };
+    let (stem, extension) = match name.rfind('.') {
+        // A long end is not an extension that a person needs.
+        Some(dot) if dot > 0 && name.len() - dot <= 32 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let mut end = stem.len().min(LIMIT - number.len() - extension.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
     }
-    match name.rfind('.') {
-        Some(dot) if dot > 0 => format!("{}.{attempt}{}", &name[..dot], &name[dot..]),
-        _ => format!("{name}.{attempt}"),
-    }
+    format!("{}{number}{extension}", &stem[..end])
 }
 
 /// True when the text of a path names a folder by its place and not by its
@@ -131,5 +143,26 @@ mod tests {
         for path in [r"a\..", "C:", ".. "] {
             assert!(!no_name(path.as_bytes(), false), "{path}");
         }
+    }
+
+    #[test]
+    fn a_long_name_leaves_space_for_the_end_of_the_info_file() {
+        let long = |c: &str, end: &str| format!("{}{end}", c.repeat((255 - end.len()) / c.len()));
+        for name in [
+            long("a", ""),
+            long("a", ".txt"),
+            long("\u{e9}", ".txt"),
+            long("\u{4e16}", ""),
+            format!("a.{}", "b".repeat(253)),
+        ] {
+            for attempt in [1, 2, 9999] {
+                let entry = candidate(&name, attempt);
+                assert!(entry.len() + ".trashinfo".len() <= 255, "{entry}");
+                assert!(entry.len() > 235, "{entry} lost too much");
+            }
+            assert_ne!(candidate(&name, 1), candidate(&name, 2));
+        }
+        assert!(candidate(&long("a", ".txt"), 2).ends_with("a.2.txt"));
+        assert_eq!(candidate(&"a".repeat(245), 1), "a".repeat(245));
     }
 }

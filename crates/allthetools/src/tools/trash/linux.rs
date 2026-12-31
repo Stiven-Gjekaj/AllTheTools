@@ -17,8 +17,10 @@ use anyhow::{Context, Result, bail};
 use super::parse::{self, Stamp};
 
 fn home_trash() -> Result<PathBuf> {
-    if let Some(data) = std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
-        return Ok(PathBuf::from(data).join("Trash"));
+    // The specification says that a relative path here has no meaning.
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    if let Some(data) = data.filter(|d| d.is_absolute()) {
+        return Ok(data.join("Trash"));
     }
     let Some(home) = std::env::var_os("HOME") else {
         bail!("HOME is not set, so the trash has no place");
@@ -151,7 +153,8 @@ pub fn trash(path: &Path) -> Result<()> {
             Err(e) => return Err(e).with_context(|| format!("could not write {}", info.display())),
         };
         let target = trash.join("files").join(&entry);
-        if target.exists() {
+        // A link that points to nothing takes the name too.
+        if target.symlink_metadata().is_ok() {
             drop(file);
             let _ = fs::remove_file(&info);
             continue;
