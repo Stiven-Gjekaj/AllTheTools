@@ -45,10 +45,10 @@ pub fn band(mhz: u32) -> Option<f64> {
 }
 
 /// NetworkManager gives a quality from 0 to 100, from dBm between -100 and
-/// -50. This is the same line the other way.
+/// -40. This is the same line the other way.
 pub fn dbm_from_percent(percent: u32) -> i32 {
     let percent = percent.min(100) as i32;
-    percent / 2 - 100
+    percent * 60 / 100 - 100
 }
 
 /// The name of a security mode of CoreWLAN, from the CWSecurity value.
@@ -179,10 +179,11 @@ mod tests {
 
     #[test]
     fn a_percentage_turns_into_dbm() {
-        assert_eq!(dbm_from_percent(100), -50);
+        assert_eq!(dbm_from_percent(100), -40);
         assert_eq!(dbm_from_percent(0), -100);
-        assert_eq!(dbm_from_percent(70), -65);
-        assert_eq!(dbm_from_percent(250), -50);
+        assert_eq!(dbm_from_percent(50), -70);
+        assert_eq!(dbm_from_percent(99), -41);
+        assert_eq!(dbm_from_percent(250), -40);
     }
 
     #[test]
@@ -194,7 +195,7 @@ mod tests {
         assert_eq!(networks.len(), 3);
         assert_eq!(networks[0].ssid.as_deref(), Some("Home"));
         assert_eq!(networks[0].bssid.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
-        assert_eq!(networks[0].signal_dbm, Some(-59));
+        assert_eq!(networks[0].signal_dbm, Some(-51));
         assert_eq!(networks[0].band_ghz, Some(5.0));
         assert_eq!(networks[1].ssid, None, "a hidden network has no name");
         assert_eq!(networks[1].security, "open");
