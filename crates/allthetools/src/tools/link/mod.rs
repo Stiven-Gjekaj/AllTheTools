@@ -125,6 +125,13 @@ fn runs_att(path: &Path, att: &Path) -> bool {
     }
 }
 
+/// True for a link to an att that is no longer there. An upgrade removes the
+/// folder of the old version, and leaves such a link.
+fn dead_name(path: &Path) -> bool {
+    !path.exists()
+        && std::fs::read_link(path).is_ok_and(|target| target.file_name() == Some("att".as_ref()))
+}
+
 fn make(
     path: &Path,
     name: &str,
@@ -134,6 +141,9 @@ fn make(
 ) -> Result<Option<String>> {
     if runs_att(path, att) {
         return Ok(None);
+    }
+    if dead_name(path) {
+        std::fs::remove_file(path).context("could not remove the old link")?;
     }
     if path.exists() || path.symlink_metadata().is_ok() {
         return Ok(Some(format!(
@@ -155,7 +165,7 @@ fn make(
 }
 
 fn remove(path: &Path, att: &Path) -> Result<bool> {
-    if !runs_att(path, att) {
+    if !runs_att(path, att) && !dead_name(path) {
         return Ok(false);
     }
     std::fs::remove_file(path).context("could not remove the file")?;
@@ -229,5 +239,24 @@ mod tests {
         assert_eq!(make(), None, "the name runs att already");
         assert!(remove(&name, &att).unwrap());
         assert!(name.symlink_metadata().is_err());
+    }
+
+    #[test]
+    fn a_name_of_a_version_that_is_gone_is_repaired_and_removed() {
+        let folder = Folder::new("upgrade");
+        let (att, name) = (folder.at("bin/att"), folder.at("bin/att-test-name"));
+        for old in ["../Cellar/0.9/att", "/no/such/folder/att"] {
+            symlink(old, &name).unwrap();
+            assert!(remove(&name, &att).unwrap(), "{old}");
+            symlink(old, &name).unwrap();
+            make(&name, "att-test-name", &["free"], &att, false).unwrap();
+            assert_eq!(std::fs::read_link(&name).unwrap(), att);
+            assert!(remove(&name, &att).unwrap());
+        }
+        // A dead link to another program is not a name of att.
+        symlink("/no/such/folder/other", &name).unwrap();
+        assert!(!remove(&name, &att).unwrap());
+        let line = make(&name, "att-test-name", &["free"], &att, false).unwrap();
+        assert!(line.unwrap().starts_with("Skipped"));
     }
 }
