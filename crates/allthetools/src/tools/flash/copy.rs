@@ -74,6 +74,13 @@ pub fn write(
         if n == 0 {
             break;
         }
+        // The bytes past the size have no check that they fit.
+        if n as u64 > size - offset {
+            bail!(
+                "the image has more than {} bytes, which was its size. It changed during the write",
+                crate::size::grouped(size)
+            );
+        }
         let whole = n.div_ceil(sector) * sector;
         buffer[n..whole].fill(0);
         drive.write_at(offset, &buffer[..whole]).map_err(|e| {
@@ -115,6 +122,14 @@ pub fn verify(
         let n = fill(image, &mut expected)?;
         if n == 0 {
             break;
+        }
+        // The drive did not get the bytes past the size, so a compare of them
+        // would name a good drive as bad.
+        if n as u64 > size - offset {
+            bail!(
+                "the image has more than {} bytes, which was its size. It changed after the write, so att did not check the rest",
+                crate::size::grouped(size)
+            );
         }
         let whole = n.div_ceil(sector) * sector;
         drive.read_at(offset, &mut back[..whole]).map_err(|e| {
@@ -237,6 +252,19 @@ mod tests {
             let found = verify(&mut &data[..kept], 4096, &mut drive, &mut |_, _| {});
             assert!(found.is_err(), "{kept} bytes gave {found:?}");
         }
+    }
+
+    #[test]
+    fn an_image_that_becomes_longer_is_an_error_and_not_a_bad_drive() {
+        let data = image(4096);
+        let mut drive = Memory::honest(8192);
+        let before = drive.data.clone();
+        assert!(write(&mut &data[..], 1024, &mut drive, &mut |_, _| {}).is_err());
+        assert!(drive.data == before, "no byte past the size was written");
+
+        write(&mut &data[..1024], 1024, &mut drive, &mut |_, _| {}).unwrap();
+        let found = verify(&mut &data[..], 1024, &mut drive, &mut |_, _| {});
+        assert!(found.is_err(), "{found:?}");
     }
 
     #[test]

@@ -49,11 +49,11 @@ The system drive is the drive that holds `/`, down through a device mapper on
 Linux and through the APFS container on macOS. On Windows it is the drive
 with `IsBoot` or `IsSystem`.
 
-On Linux, a drive that holds `/boot`, `/boot/efi`, `/efi`, `/usr`, `/var`,
-`/home`, `/sysroot` or an active swap is a system drive too. For btrfs each
-drive of the file system counts, and for ZFS each member of a pool. When the
-drive of `/` is not known, each drive with a mount counts as a system drive,
-and the tools that write or eject refuse each drive.
+On Linux, a drive that holds `/boot`, `/boot/efi`, `/boot/firmware`, `/efi`,
+`/usr`, `/var`, `/nix`, `/home`, `/sysroot` or an active swap is a system
+drive too. For btrfs each drive of the file system counts, and for ZFS each
+member of a pool. When the drive of `/` is not known, each drive with a mount
+counts as a system drive, and the tools that write or eject refuse each drive.
 [docs/limits.md](limits.md) names the cases.
 
 Tested: CI on the three hosts, with a check that the list marks a system

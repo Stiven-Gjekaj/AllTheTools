@@ -364,14 +364,16 @@ pub struct LinuxHost<'a> {
 }
 
 /// The mount points that hold a part of the running system.
-const SYSTEM_POINTS: [&str; 8] = [
+const SYSTEM_POINTS: [&str; 10] = [
     "/",
     "/boot",
     "/boot/efi",
+    "/boot/firmware",
     "/efi",
     "/usr",
     "/var",
     "/home",
+    "/nix",
     "/sysroot",
 ];
 
@@ -1321,6 +1323,26 @@ Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
             },
         );
         assert_eq!(system_ids(&disks), ["sda", "sdb", "sdc", "sdd"]);
+    }
+
+    // A Raspberry Pi can start from an SD card and have its root on another
+    // drive. NixOS keeps each program of the system in /nix.
+    #[test]
+    fn the_firmware_and_the_store_of_the_system_are_system_too() {
+        let blocks = [
+            drive("sda", "8:0", "8:1"),
+            drive("sdb", "8:16", "8:17"),
+            drive("sdc", "8:32", "8:33"),
+        ];
+        let info = "\
+29 1 8:1 / / rw - ext4 /dev/sda1 rw
+30 29 8:17 / /boot/firmware rw - vfat /dev/sdb1 rw
+31 29 8:33 / /nix rw - ext4 /dev/sdc1 rw
+";
+        assert_eq!(
+            system_ids(&linux(&blocks, &host(info))),
+            ["sda", "sdb", "sdc"]
+        );
     }
 
     fn blocks() -> Vec<SysBlock> {

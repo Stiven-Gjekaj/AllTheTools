@@ -60,7 +60,9 @@ pub fn short(bytes: u64) -> String {
     let mut value = bytes as f64;
     let mut unit = "B";
     for next in UNITS {
-        if value < 1024.0 {
+        // The text has one decimal, so the next unit starts where the text
+        // reaches it, and no text says 1024.0K.
+        if (value * 10.0).round() / 10.0 < 1024.0 {
             break;
         }
         value /= 1024.0;
@@ -132,6 +134,13 @@ mod tests {
         assert_eq!(short(512), "512B");
         assert_eq!(short(500_277_792_768), "465.9G");
         assert_eq!(short(576_716_800), "550.0M");
+    }
+
+    #[test]
+    fn a_size_that_rounds_up_to_the_next_unit_takes_that_unit() {
+        assert_eq!(short((1 << 20) - 1), "1.0M");
+        assert_eq!(short((1 << 40) - 1), "1.0T");
+        assert_eq!(short(1023 * 1024), "1023.0K");
     }
 
     #[test]
