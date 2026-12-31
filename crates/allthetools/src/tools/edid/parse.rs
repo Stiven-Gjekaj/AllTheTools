@@ -43,8 +43,8 @@ pub struct Display {
     pub height_cm: u8,
     /// The mode that the maker prefers, which is usually the native mode.
     pub preferred: Option<Mode>,
-    pub vertical_hz: Option<(u8, u8)>,
-    pub horizontal_khz: Option<(u8, u8)>,
+    pub vertical_hz: Option<(u16, u16)>,
+    pub horizontal_khz: Option<(u16, u16)>,
     pub max_pixel_clock_mhz: Option<u16>,
     /// The name of each extension block.
     pub extensions: Vec<String>,
@@ -89,6 +89,17 @@ fn timing(d: &[u8]) -> Option<Mode> {
         refresh_hz: (refresh * 100.0).round() / 100.0,
         pixel_clock_khz: clock,
     })
+}
+
+/// A range of rates. EDID 1.4 adds 255 to a rate that does not fit into a
+/// byte: bit 1 of the flags for the highest rate, and bit 0 with it for the
+/// lowest rate too.
+fn range(low: u8, high: u8, flags: u8) -> (u16, u16) {
+    let more = |on: bool| if on { 255 } else { 0 };
+    (
+        u16::from(low) + more(flags & 0b11 == 0b11),
+        u16::from(high) + more(flags & 0b10 != 0),
+    )
 }
 
 fn extension_name(tag: u8) -> String {
@@ -163,8 +174,8 @@ pub fn decode(bytes: &[u8], source: Option<String>) -> Result<Display> {
             0xfc => display.name = descriptor_text(&d[5..]),
             0xff => display.serial = descriptor_text(&d[5..]),
             0xfd => {
-                display.vertical_hz = Some((d[5], d[6]));
-                display.horizontal_khz = Some((d[7], d[8]));
+                display.vertical_hz = Some(range(d[5], d[6], d[4]));
+                display.horizontal_khz = Some(range(d[7], d[8], d[4] >> 2));
                 display.max_pixel_clock_mhz = Some(u16::from(d[9]) * 10);
             }
             _ => {}
@@ -402,5 +413,21 @@ mod tests {
     #[test]
     fn empty_ioreg_output_is_no_display() {
         assert!(from_ioreg(b"").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_rate_above_255_has_its_offset() {
+        let ranges = |flags| {
+            let mut b = bytes(PORTABLE);
+            // The descriptor of the ranges is the third one.
+            b[90..100].copy_from_slice(&[0, 0, 0, 0xfd, flags, 48, 105, 30, 200, 60]);
+            let d = decode(&b, None).unwrap();
+            (d.vertical_hz.unwrap(), d.horizontal_khz.unwrap())
+        };
+        assert_eq!(ranges(0b0000), ((48, 105), (30, 200)));
+        assert_eq!(ranges(0b0010), ((48, 360), (30, 200)));
+        assert_eq!(ranges(0b0011), ((303, 360), (30, 200)));
+        assert_eq!(ranges(0b1000), ((48, 105), (30, 455)));
+        assert_eq!(ranges(0b1100), ((48, 105), (285, 455)));
     }
 }
