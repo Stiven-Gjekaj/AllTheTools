@@ -145,10 +145,10 @@ The Software collects no personal data from anyone, children included.
 
 This policy can change when the Software changes. The version in the
 default branch of the repository is the current one:
-<https://github.com/Stiven-Gjekaj/AllTheTools/blob/main/PRIVACY.md>.
+<https://github.com/ZeroWarnings/AllTheTools/blob/main/PRIVACY.md>.
 The history of the file shows each change.
 
 ## 8. Contact
 
 For a question about this policy, open an issue at
-<https://github.com/Stiven-Gjekaj/AllTheTools/issues>.
+<https://github.com/ZeroWarnings/AllTheTools/issues>.

@@ -49,20 +49,20 @@ hand.
 ### Homebrew
 
 Write the formula into the tap,
-[Stiven-Gjekaj/homebrew-tap](https://github.com/Stiven-Gjekaj/homebrew-tap),
+[ZeroWarnings/homebrew-tap](https://github.com/ZeroWarnings/homebrew-tap),
 and commit it there:
 
     scripts/homebrew-formula.sh 0.1.0 release/SHA256SUMS > ../homebrew-tap/Formula/allthetools.rb
 
 Check it the way a user installs it:
 
-    brew install stiven-gjekaj/tap/allthetools
+    brew install zerowarnings/tap/allthetools
     att --version
 
 ### Scoop
 
 Write the manifest into the bucket,
-[Stiven-Gjekaj/scoop-bucket](https://github.com/Stiven-Gjekaj/scoop-bucket),
+[ZeroWarnings/scoop-bucket](https://github.com/ZeroWarnings/scoop-bucket),
 and commit it there:
 
     scripts/scoop-manifest.sh 0.1.0 release/SHA256SUMS > ../scoop-bucket/bucket/allthetools.json
@@ -116,7 +116,7 @@ The checksum says that the file arrived whole:
 The attestation says that this file came out of this repository, from the
 commit that the tag names, through the release workflow:
 
-    gh attestation verify att-0.1.0-aarch64-apple-darwin --repo Stiven-Gjekaj/AllTheTools
+    gh attestation verify att-0.1.0-aarch64-apple-darwin --repo ZeroWarnings/AllTheTools
 
 | Asset | Host |
 | --- | --- |

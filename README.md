@@ -6,13 +6,13 @@
 
 _One binary. The same command on Windows, on macOS, and on Linux._
 
-[![Downloads](https://img.shields.io/github/downloads/Stiven-Gjekaj/AllTheTools/total?style=for-the-badge&label=downloads&labelColor=030712&color=c4b5fd&logo=github&logoColor=c4b5fd)](https://github.com/Stiven-Gjekaj/AllTheTools/releases)
+[![Downloads](https://img.shields.io/github/downloads/ZeroWarnings/AllTheTools/total?style=for-the-badge&label=downloads&labelColor=030712&color=c4b5fd&logo=github&logoColor=c4b5fd)](https://github.com/ZeroWarnings/AllTheTools/releases)
 ![Rust](https://img.shields.io/badge/rust-14b8a6?style=for-the-badge&logo=rust&logoColor=030712)
 ![Windows](https://img.shields.io/badge/windows-38bdf8?style=for-the-badge&logo=windows&logoColor=030712)
 ![macOS](https://img.shields.io/badge/macos-818cf8?style=for-the-badge&logo=apple&logoColor=030712)
 ![Linux](https://img.shields.io/badge/linux-a78bfa?style=for-the-badge&logo=linux&logoColor=030712)
 [![GPL-3.0 licence](https://img.shields.io/badge/gpl--3.0_licence-c4b5fd?style=for-the-badge&logoColor=030712)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/Stiven-Gjekaj/AllTheTools?style=for-the-badge&label=release&labelColor=ede9fe&color=ede9fe)](https://github.com/Stiven-Gjekaj/AllTheTools/releases/latest)
+[![Release](https://img.shields.io/github/v/release/ZeroWarnings/AllTheTools?style=for-the-badge&label=release&labelColor=ede9fe&color=ede9fe)](https://github.com/ZeroWarnings/AllTheTools/releases/latest)
 
 <p align="center">
   <a href="#overview"><b>Overview</b></a> |
@@ -93,14 +93,14 @@ command, the same options and the same output on all three systems.
 On macOS or on Linux, with Homebrew:
 
 ```bash
-brew install stiven-gjekaj/tap/allthetools
+brew install zerowarnings/tap/allthetools
 ```
 
 On Windows, with Scoop:
 
 ```powershell
-scoop bucket add stiven-gjekaj https://github.com/Stiven-Gjekaj/scoop-bucket
-scoop install stiven-gjekaj/allthetools
+scoop bucket add zerowarnings https://github.com/ZeroWarnings/scoop-bucket
+scoop install zerowarnings/allthetools
 ```
 
 On Windows, with winget, when Microsoft accepts the manifest in
@@ -111,7 +111,7 @@ winget install Stiven-Gjekaj.AllTheTools
 ```
 
 On Debian, Ubuntu, Fedora or openSUSE, with the package of the
-[latest release](https://github.com/Stiven-Gjekaj/AllTheTools/releases/latest):
+[latest release](https://github.com/ZeroWarnings/AllTheTools/releases/latest):
 
 ```bash
 sudo apt install ./allthetools_1.1.0-1_amd64.deb
@@ -122,7 +122,7 @@ sudo dnf install ./allthetools-1.1.0-1.x86_64.rpm
 ```
 
 Or download the binary for your host from the
-[latest release](https://github.com/Stiven-Gjekaj/AllTheTools/releases/latest).
+[latest release](https://github.com/ZeroWarnings/AllTheTools/releases/latest).
 The Linux binary carries its own C library, so it runs on any distribution,
 Arch Linux too. The Windows binary carries the Microsoft C runtime. So neither
 binary needs anything installed beside it.
