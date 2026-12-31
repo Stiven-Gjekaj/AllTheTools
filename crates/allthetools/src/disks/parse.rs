@@ -447,6 +447,12 @@ impl<'a> LinuxTree<'a> {
     }
 }
 
+/// The device path of a name in /sys. The kernel writes `!` there for a slash
+/// in the name.
+fn linux_path(name: &str) -> String {
+    format!("/dev/{}", name.replace('!', "/"))
+}
+
 /// True for a device that the kernel made, such as a loop device. A real
 /// NVMe drive with more than one path is under /virtual/nvme-subsystem/.
 fn linux_virtual(link: &str) -> bool {
@@ -493,7 +499,7 @@ pub fn linux(blocks: &[SysBlock], host: &LinuxHost<'_>) -> Vec<Disk> {
             .iter()
             .filter_map(|(names, point)| {
                 Some(Mounted {
-                    device: format!("/dev/{}", names.iter().find(|n| own(n))?),
+                    device: linux_path(names.iter().find(|n| own(n))?),
                     point: (*point).to_owned(),
                 })
             })
@@ -519,7 +525,7 @@ pub fn linux(blocks: &[SysBlock], host: &LinuxHost<'_>) -> Vec<Disk> {
                 let (filesystem, label) = udev(&dev).map(|d| linux_udev(&d)).unwrap_or_default();
                 Partition {
                     id: part.name.clone(),
-                    path: format!("/dev/{}", part.name),
+                    path: linux_path(&part.name),
                     size: part
                         .files
                         .get("size")
@@ -528,7 +534,7 @@ pub fn linux(blocks: &[SysBlock], host: &LinuxHost<'_>) -> Vec<Disk> {
                         * 512,
                     filesystem,
                     label,
-                    mount: first_mount(&format!("/dev/{}", part.name)),
+                    mount: first_mount(&linux_path(&part.name)),
                 }
             })
             .collect();
@@ -538,8 +544,8 @@ pub fn linux(blocks: &[SysBlock], host: &LinuxHost<'_>) -> Vec<Disk> {
         let bus = linux_bus(&block.link);
         out.push(Disk {
             id: block.name.clone(),
-            path: format!("/dev/{}", block.name),
-            raw_path: format!("/dev/{}", block.name),
+            path: linux_path(&block.name),
+            raw_path: linux_path(&block.name),
             size,
             model,
             serial: text(get("device/serial")),
@@ -550,7 +556,7 @@ pub fn linux(blocks: &[SysBlock], host: &LinuxHost<'_>) -> Vec<Disk> {
             bus,
             filesystem,
             label,
-            mount: first_mount(&format!("/dev/{}", block.name)),
+            mount: first_mount(&linux_path(&block.name)),
             partitions,
             mounts: mounted,
             root_unknown: !root_known,
@@ -1259,6 +1265,24 @@ Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
         assert!(!disks[0].virtual_disk);
         assert_eq!(disks[0].bus.as_deref(), Some("NVMe"));
         assert!(disks[0].system && !disks[0].root_unknown);
+    }
+
+    #[test]
+    fn a_name_with_a_slash_gives_a_path_that_exists() {
+        let mut block = drive("cciss!c0d0", "104:0", "104:1");
+        block.partitions[0].name = "cciss!c0d0p1".into();
+        let disks = linux(
+            &[block],
+            &host("29 1 104:1 / /srv rw - ext4 /dev/cciss/c0d0p1 rw\n"),
+        );
+        assert_eq!(disks[0].id, "cciss!c0d0");
+        assert_eq!(disks[0].path, "/dev/cciss/c0d0");
+        assert_eq!(disks[0].raw_path, "/dev/cciss/c0d0");
+        assert_eq!(disks[0].partitions[0].path, "/dev/cciss/c0d0p1");
+        assert_eq!(disks[0].partitions[0].mount.as_deref(), Some("/srv"));
+        for name in ["cciss!c0d0", "/dev/cciss/c0d0", "/dev/cciss/c0d0p1"] {
+            assert_eq!(select(&disks, name).unwrap().id, "cciss!c0d0", "{name}");
+        }
     }
 
     #[test]
