@@ -64,7 +64,9 @@ command, the same options and the same output on all three systems.
 - **Close a gap**, and not copy a tool that each system has already.
 - **Give the same output** on each host, as a table for a person or as JSON
   for a script.
-- **Need nothing else.** No tool asks you to install a second tool.
+- **Need nothing else** on macOS and on Windows. On Linux, `clip`, `notify`,
+  `say` and `wifi` can need a package that a desktop often has, and they name
+  it.
 - **Name a drive one way.** `att lsblk` shows the names, and each disk tool
   takes them.
 
@@ -297,9 +299,9 @@ name that runs `att`, and nothing else.
 
 ## For a script
 
-Each tool that lists or measures takes `--json`, and it prints JSON on the
-output stream. The text for a person goes to the error stream.
-[docs/json.md](docs/json.md) names each field.
+Each tool that [docs/json.md](docs/json.md) names takes `--json`, and it prints
+JSON on the output stream. The text for a person goes to the error stream. That
+file names each field.
 
 ```bash
 att lsusb --json
@@ -315,6 +317,14 @@ The exit codes:
 | 1 | The tool failed, and the error stream says why. |
 | 2 | The tool did its work, and it found a problem: `surface` found a bad sector, `probe` found a fake drive, `flash` read back a byte that is not the same, or `hash -c` found a file that does not match. |
 | 124 | `timeout` stopped the command when its time ran out, as GNU `timeout` does. |
+
+A command line that `att` cannot read, such as one with an option that does not
+exist, gives 2 too. The error stream then starts with `error:`.
+
+Three tools run a command, and can give its exit code: `timeout`, `watch -e`
+and `awake`. `timeout` also gives 125 when it fails itself, 126 when the command
+cannot run, 127 when the command does not exist, and 137 when the signal KILL
+stopped the command.
 
 ---
 

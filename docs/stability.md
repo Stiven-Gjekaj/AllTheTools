@@ -12,8 +12,8 @@ This file says what a version promises, so a script can depend on it.
 - **The name of each tool**, such as `att lsusb`.
 - **Each option** of each tool: its long name, its short name, and what it
   does.
-- **The exit codes**: 0, 1, 2 and 124, as the
-  [README](../README.md#for-a-script) gives them.
+- **The exit codes**: 0, 1, 2 and 124, and the codes of the tools that run a
+  command, as the [README](../README.md#for-a-script) gives them.
 - **The JSON output**: the name and the type of each field, and each word
   that a field can hold, as [docs/json.md](json.md) gives them. The tests in
   `crates/allthetools/src/contract.rs` hold the same names.
