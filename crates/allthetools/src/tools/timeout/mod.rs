@@ -122,7 +122,11 @@ impl From<std::io::Error> for Failure {
     fn from(e: std::io::Error) -> Self {
         match e.kind() {
             std::io::ErrorKind::NotFound => Failure::NotFound,
-            std::io::ErrorKind::PermissionDenied => Failure::CannotRun(e),
+            // The path leads to something, and it does not start.
+            std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::NotADirectory
+            | std::io::ErrorKind::ExecutableFileBusy
+            | std::io::ErrorKind::ArgumentListTooLong => Failure::CannotRun(e),
             _ => Failure::Other(e.into()),
         }
     }

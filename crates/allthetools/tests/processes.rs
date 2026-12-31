@@ -267,3 +267,11 @@ fn a_kill_time_of_zero_sends_no_kill() {
     assert_eq!(out.status.code(), Some(124));
     assert_eq!(text(&out.stdout), "cleaned\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_path_through_a_file_gives_126() {
+    let path = format!("{ATT}/no");
+    assert_eq!(att(&["timeout", "1", &path]).status.code(), Some(126));
+    assert_eq!(att(&["timeout", "1", "/no/such"]).status.code(), Some(127));
+}
