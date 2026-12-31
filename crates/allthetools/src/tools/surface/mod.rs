@@ -65,7 +65,7 @@ pub fn run(args: Args) -> Result<i32> {
     } else {
         let mut drive = rawdev::open(&target, false)?;
         let mut progress = Progress::new("read");
-        scan::read(drive.as_mut(), &options, &mut |d, t| progress.update(d, t))
+        scan::read(drive.as_mut(), &options, &mut |d, t| progress.update(d, t))?
     };
 
     if args.json {

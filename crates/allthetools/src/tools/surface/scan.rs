@@ -1,11 +1,13 @@
 //! The scans of `att surface`. Each one works on [`Blocks`], so a test gives
 //! it a drive in memory with bad sectors, and no test opens a real drive.
 
+use std::io;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use serde::Serialize;
 
+use crate::rawdev::blocks::gone;
 use crate::rawdev::{Aligned, Blocks};
 
 /// The most bad sectors that the report names one by one. It counts the
@@ -64,13 +66,33 @@ fn span(size: u64, offset: u64, chunk: usize) -> usize {
     (size - offset).min(chunk as u64) as usize
 }
 
+/// True when a place that was good a moment ago fails too, so the drive is
+/// gone and the sector is not bad. Linux gives the same error for the two.
+fn lost(drive: &mut dyn Blocks, error: &io::Error, good: Option<u64>) -> bool {
+    let mut buffer = Aligned::new(drive.sector() as usize);
+    gone(error) || good.is_some_and(|place| drive.read_at(place, &mut buffer).is_err())
+}
+
+/// The error for a drive that is gone. `bad` counts the bad sectors that the
+/// scan found before that.
+fn went_away(offset: u64, error: &io::Error, bad: u64) -> anyhow::Error {
+    let before = match bad {
+        0 => String::new(),
+        n => format!(". Before that, {n} sectors failed"),
+    };
+    anyhow!(
+        "the drive went away near byte {}, so the scan is not complete: {error}{before}",
+        crate::size::grouped(offset)
+    )
+}
+
 /// Read each sector of the drive one time. A chunk that fails is read again
 /// sector by sector, so the report names each bad sector and not the chunk.
 pub fn read(
     drive: &mut dyn Blocks,
     options: &Options,
     progress: &mut dyn FnMut(u64, u64),
-) -> Report {
+) -> Result<Report> {
     let started = Instant::now();
     let sector = drive.sector();
     let size = drive.size() / u64::from(sector) * u64::from(sector);
@@ -81,12 +103,21 @@ pub fn read(
         ..Report::default()
     };
     let mut buffer = Aligned::new(chunk);
+    let mut good = None;
     let mut offset = 0;
     while offset < size {
         let len = span(size, offset, chunk);
         let begin = Instant::now();
-        if drive.read_at(offset, &mut buffer[..len]).is_err() {
-            sectors(drive, offset, len, &mut buffer, &mut report);
+        if drive.read_at(offset, &mut buffer[..len]).is_ok() {
+            good = Some(offset);
+        } else {
+            let before = report.bad_count;
+            let last = sectors(drive, offset, len, &mut buffer, &mut report, &mut good);
+            if let Err(e) = last
+                && lost(drive, &e, good)
+            {
+                return Err(went_away(offset, &e, before));
+            }
         }
         note_slow(&mut report, offset, begin.elapsed(), options);
         offset += len as u64;
@@ -94,23 +125,29 @@ pub fn read(
         progress(offset, size);
     }
     report.seconds = started.elapsed().as_secs_f64();
-    report
+    Ok(report)
 }
 
+/// Read one chunk sector by sector. It gives the result of the last one.
 fn sectors(
     drive: &mut dyn Blocks,
     offset: u64,
     len: usize,
     buffer: &mut Aligned,
     report: &mut Report,
-) {
+    good: &mut Option<u64>,
+) -> io::Result<()> {
     let sector = drive.sector() as usize;
+    let mut last = Ok(());
     for at in (0..len).step_by(sector) {
         let place = offset + at as u64;
-        if drive.read_at(place, &mut buffer[at..at + sector]).is_err() {
-            report.bad_sector(place);
+        last = drive.read_at(place, &mut buffer[at..at + sector]);
+        match last {
+            Ok(()) => *good = Some(place),
+            Err(_) => report.bad_sector(place),
         }
     }
+    last
 }
 
 fn note_slow(report: &mut Report, offset: u64, time: Duration, options: &Options) {
@@ -159,22 +196,43 @@ pub fn write(
     // and not each sector, because a drive can refuse millions of them.
     let mut refused: Vec<std::ops::Range<u64>> = Vec::new();
 
+    // The last place that took a write, or that read.
+    let mut good = None;
+
     // The total is twice the size: one pass to write and one to read.
     let mut offset = 0;
     while offset < size {
         let len = span(size, offset, chunk);
         pattern(seed, offset, &mut buffer[..len]);
         let begin = Instant::now();
-        if drive.write_at(offset, &buffer[..len]).is_err() {
+        if drive.write_at(offset, &buffer[..len]).is_ok() {
+            good = Some(offset);
+        } else {
+            let mut last = Ok(());
             for at in (0..len).step_by(sector) {
                 let place = offset + at as u64;
-                if drive.write_at(place, &buffer[at..at + sector]).is_err() {
+                last = drive.write_at(place, &buffer[at..at + sector]);
+                if last.is_ok() {
+                    good = Some(place);
+                } else {
                     let end = place + sector as u64;
                     match refused.last_mut() {
                         Some(last) if last.end == place => last.end = end,
                         _ => refused.push(place..end),
                     }
                 }
+            }
+            // A drive that became read-only still reads, and a place that
+            // does not read back can still take a write.
+            if let Err(e) = last
+                && lost(drive, &e, good)
+                && (gone(&e) || {
+                    let place = good.unwrap_or(offset);
+                    pattern(seed, place, &mut back[..sector]);
+                    drive.write_at(place, &back[..sector]).is_err()
+                })
+            {
+                return Err(went_away(offset, &e, 0));
             }
         }
         note_slow(&mut report, offset, begin.elapsed(), options);
@@ -190,25 +248,34 @@ pub fn write(
     drive.sync()?;
 
     let mut refused = refused.into_iter().peekable();
+    good = None;
     let mut offset = 0;
     while offset < size {
         let len = span(size, offset, chunk);
         pattern(seed, offset, &mut buffer[..len]);
         let begin = Instant::now();
         let whole = drive.read_at(offset, &mut back[..len]).is_ok();
+        let before = report.bad_count;
+        let mut last = Ok(());
         for at in (0..len).step_by(sector) {
             let place = offset + at as u64;
-            let ok = if whole {
-                back[at..at + sector] == buffer[at..at + sector]
-            } else {
-                drive.read_at(place, &mut back[at..at + sector]).is_ok()
-                    && back[at..at + sector] == buffer[at..at + sector]
-            };
+            if !whole {
+                last = drive.read_at(place, &mut back[at..at + sector]);
+            }
+            if last.is_ok() {
+                good = Some(place);
+            }
+            let ok = last.is_ok() && back[at..at + sector] == buffer[at..at + sector];
             while refused.next_if(|part| part.end <= place).is_some() {}
             let wrote = refused.peek().is_none_or(|part| place < part.start);
             if !ok || !wrote {
                 report.bad_sector(place);
             }
+        }
+        if let Err(e) = last
+            && lost(drive, &e, good)
+        {
+            return Err(went_away(offset, &e, before));
         }
         note_slow(&mut report, offset, begin.elapsed(), options);
         offset += len as u64;
@@ -221,8 +288,6 @@ pub fn write(
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-
     use super::*;
     use crate::rawdev::blocks::Memory;
 
@@ -237,7 +302,7 @@ mod tests {
     fn a_good_drive_has_no_bad_sector() {
         let mut drive = Memory::honest(64 * 1024);
         let mut calls = 0;
-        let report = read(&mut drive, &small(), &mut |_, _| calls += 1);
+        let report = read(&mut drive, &small(), &mut |_, _| calls += 1).unwrap();
         assert_eq!(report.checked, 64 * 1024);
         assert_eq!(report.bad_count, 0);
         assert_eq!(calls, 16, "one progress call for each chunk");
@@ -247,7 +312,7 @@ mod tests {
     fn a_read_names_each_bad_sector_and_not_the_chunk() {
         let mut drive = Memory::honest(64 * 1024);
         drive.bad = vec![9, 10, 100];
-        let report = read(&mut drive, &small(), &mut |_, _| {});
+        let report = read(&mut drive, &small(), &mut |_, _| {}).unwrap();
         assert_eq!(report.bad, [9 * 512, 10 * 512, 100 * 512]);
         assert_eq!(report.bad_count, 3);
         assert_eq!(
@@ -260,7 +325,7 @@ mod tests {
     #[test]
     fn the_last_chunk_can_be_short() {
         let mut drive = Memory::honest(4096 * 3 + 512);
-        let report = read(&mut drive, &small(), &mut |_, _| {});
+        let report = read(&mut drive, &small(), &mut |_, _| {}).unwrap();
         assert_eq!(report.checked, 4096 * 3 + 512);
     }
 
@@ -353,6 +418,84 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("read-only"), "{error}");
         assert!(drive.writes <= REFUSED / 512 * 2);
+    }
+
+    /// A drive that goes away after some reads and writes. Then each call
+    /// gives the same error code.
+    struct Pulled {
+        drive: Memory,
+        calls: u32,
+        code: i32,
+    }
+
+    impl Pulled {
+        fn new(calls: u32, code: i32) -> Self {
+            Pulled {
+                drive: Memory::honest(64 * 1024),
+                calls,
+                code,
+            }
+        }
+
+        fn call(&mut self) -> io::Result<()> {
+            if self.calls == 0 {
+                return Err(io::Error::from_raw_os_error(self.code));
+            }
+            self.calls -= 1;
+            Ok(())
+        }
+    }
+
+    impl Blocks for Pulled {
+        fn size(&self) -> u64 {
+            self.drive.size()
+        }
+        fn sector(&self) -> u32 {
+            512
+        }
+        fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+            self.call()?;
+            self.drive.read_at(offset, buffer)
+        }
+        fn write_at(&mut self, offset: u64, buffer: &[u8]) -> io::Result<()> {
+            self.call()?;
+            self.drive.write_at(offset, buffer)
+        }
+        fn sync(&mut self) -> io::Result<()> {
+            self.call()
+        }
+    }
+
+    /// The code for a drive that is gone, and the code of a bad sector,
+    /// which Linux also gives for a drive that is gone.
+    const CODES: [i32; 2] = if cfg!(windows) { [1167, 23] } else { [6, 5] };
+
+    #[test]
+    fn a_drive_that_goes_away_during_a_read_is_not_a_drive_with_bad_sectors() {
+        for code in CODES {
+            let error = read(&mut Pulled::new(3, code), &small(), &mut |_, _| {}).unwrap_err();
+            assert!(error.to_string().contains("12,288"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_drive_that_goes_away_during_a_write_scan_is_not_a_drive_with_bad_sectors() {
+        // 16 writes, one sync, then 16 reads.
+        for code in CODES {
+            for calls in [3, 16, 20] {
+                let mut drive = Pulled::new(calls, code);
+                let result = write(&mut drive, &small(), 7, &mut |_, _| {});
+                assert!(result.is_err(), "{calls} calls gave {result:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_large_bad_part_does_not_say_that_the_drive_went_away() {
+        let mut drive = Memory::honest(64 * 1024);
+        drive.bad = (16..128).collect();
+        let report = read(&mut drive, &small(), &mut |_, _| {}).unwrap();
+        assert_eq!(report.bad_count, 112);
     }
 
     #[test]
