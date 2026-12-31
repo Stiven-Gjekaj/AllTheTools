@@ -68,8 +68,25 @@ fn rows<T: Copy>(buffer: &[u8]) -> Vec<T> {
 
 pub fn sockets() -> Result<Vec<Socket>> {
     let names = names();
-    let owner = |pid: u32| (Some(pid), names.get(&pid).cloned());
     let mut out = Vec::new();
+    // `remote` is the address, the port and the state. UDP has none.
+    let mut add = |proto, pid: u32, address: &[u8], port, remote: Option<(&[u8], u32, u32)>| {
+        let state = remote.map(|(_, _, state)| parse::windows_state(state));
+        out.push(Socket {
+            proto,
+            address: parse::windows_address(address),
+            port: parse::windows_port(port),
+            remote: remote
+                .filter(|_| state != Some("LISTEN"))
+                .map(|(address, port, _)| {
+                    parse::join(&parse::windows_address(address), parse::windows_port(port))
+                }),
+            state: state.map(str::to_owned),
+            pid: Some(pid),
+            process: names.get(&pid).cloned(),
+            free: false,
+        });
+    };
 
     // SAFETY: each call gets a buffer and its size from table().
     #[allow(unsafe_code)]
@@ -77,24 +94,10 @@ pub fn sockets() -> Result<Vec<Socket>> {
         GetExtendedTcpTable(p, s, 0, AF_INET as u32, TCP_TABLE_OWNER_PID_ALL, 0)
     })?;
     for row in rows::<MIB_TCPROW_OWNER_PID>(&tcp4) {
-        let (pid, process) = owner(row.dwOwningPid);
-        let remote_port = parse::windows_port(row.dwRemotePort);
-        let state = parse::windows_state(row.dwState);
-        out.push(Socket {
-            proto: Proto::Tcp,
-            address: parse::windows_address(&row.dwLocalAddr.to_ne_bytes()),
-            port: parse::windows_port(row.dwLocalPort),
-            remote: (state != "LISTEN").then(|| {
-                parse::join(
-                    &parse::windows_address(&row.dwRemoteAddr.to_ne_bytes()),
-                    remote_port,
-                )
-            }),
-            state: Some(state.to_owned()),
-            pid,
-            process,
-            free: false,
-        });
+        let local = row.dwLocalAddr.to_ne_bytes();
+        let remote = row.dwRemoteAddr.to_ne_bytes();
+        let remote = Some((&remote[..], row.dwRemotePort, row.dwState));
+        add(Proto::Tcp, row.dwOwningPid, &local, row.dwLocalPort, remote);
     }
 
     // SAFETY: as above.
@@ -103,23 +106,9 @@ pub fn sockets() -> Result<Vec<Socket>> {
         GetExtendedTcpTable(p, s, 0, AF_INET6 as u32, TCP_TABLE_OWNER_PID_ALL, 0)
     })?;
     for row in rows::<MIB_TCP6ROW_OWNER_PID>(&tcp6) {
-        let (pid, process) = owner(row.dwOwningPid);
-        let state = parse::windows_state(row.dwState);
-        out.push(Socket {
-            proto: Proto::Tcp,
-            address: parse::windows_address(&row.ucLocalAddr),
-            port: parse::windows_port(row.dwLocalPort),
-            remote: (state != "LISTEN").then(|| {
-                parse::join(
-                    &parse::windows_address(&row.ucRemoteAddr),
-                    parse::windows_port(row.dwRemotePort),
-                )
-            }),
-            state: Some(state.to_owned()),
-            pid,
-            process,
-            free: false,
-        });
+        let local = row.ucLocalAddr;
+        let remote = Some((&row.ucRemoteAddr[..], row.dwRemotePort, row.dwState));
+        add(Proto::Tcp, row.dwOwningPid, &local, row.dwLocalPort, remote);
     }
 
     // SAFETY: as above.
@@ -128,17 +117,8 @@ pub fn sockets() -> Result<Vec<Socket>> {
         GetExtendedUdpTable(p, s, 0, AF_INET as u32, UDP_TABLE_OWNER_PID, 0)
     })?;
     for row in rows::<MIB_UDPROW_OWNER_PID>(&udp4) {
-        let (pid, process) = owner(row.dwOwningPid);
-        out.push(Socket {
-            proto: Proto::Udp,
-            address: parse::windows_address(&row.dwLocalAddr.to_ne_bytes()),
-            port: parse::windows_port(row.dwLocalPort),
-            remote: None,
-            state: None,
-            pid,
-            process,
-            free: false,
-        });
+        let local = row.dwLocalAddr.to_ne_bytes();
+        add(Proto::Udp, row.dwOwningPid, &local, row.dwLocalPort, None);
     }
 
     // SAFETY: as above.
@@ -147,17 +127,8 @@ pub fn sockets() -> Result<Vec<Socket>> {
         GetExtendedUdpTable(p, s, 0, AF_INET6 as u32, UDP_TABLE_OWNER_PID, 0)
     })?;
     for row in rows::<MIB_UDP6ROW_OWNER_PID>(&udp6) {
-        let (pid, process) = owner(row.dwOwningPid);
-        out.push(Socket {
-            proto: Proto::Udp,
-            address: parse::windows_address(&row.ucLocalAddr),
-            port: parse::windows_port(row.dwLocalPort),
-            remote: None,
-            state: None,
-            pid,
-            process,
-            free: false,
-        });
+        let local = row.ucLocalAddr;
+        add(Proto::Udp, row.dwOwningPid, &local, row.dwLocalPort, None);
     }
     Ok(out)
 }
