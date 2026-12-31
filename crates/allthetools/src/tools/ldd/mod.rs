@@ -89,6 +89,9 @@ pub fn run(args: Args) -> Result<i32> {
         } else {
             print(&report, many, args.tree);
         }
+        if report.libraries.is_empty() {
+            eprintln!("att ldd: {} needs no library", file.display());
+        }
     }
 
     if missing > 0 {
